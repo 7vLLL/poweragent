@@ -8,3 +8,5 @@ __pycache__/
 .env
 .llm_usage.json
 .llm_cache.json
+_brief.txt
+_*.log
