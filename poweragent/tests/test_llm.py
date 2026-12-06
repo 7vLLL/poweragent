@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from poweragent import llm  # noqa: E402
 from poweragent.llm import (  # noqa: E402
-    LLMConfig, LLMError, chat, extract_json_object, from_env, load_dotenv,
+    Budget, LLMConfig, LLMError, chat, extract_json_object, from_env, load_dotenv,
 )
 
 
@@ -62,6 +62,15 @@ class ServerCase(unittest.TestCase):
     def setUp(self):
         _Handler.queue = []
         _Handler.seen = []
+        # 关掉缓存：这些用例断言的是「请求真的发出去了」，缓存命中会让计数为 0
+        self._old_cache = os.environ.get("LLM_NO_CACHE")
+        os.environ["LLM_NO_CACHE"] = "1"
+
+    def tearDown(self):
+        if self._old_cache is None:
+            os.environ.pop("LLM_NO_CACHE", None)
+        else:
+            os.environ["LLM_NO_CACHE"] = self._old_cache
 
     def cfg(self, **kw):
         return LLMConfig(base_url=self.base, model="test-model",
@@ -154,6 +163,72 @@ class TestChat(ServerCase):
     def test_empty_messages_rejected(self):
         with self.assertRaises(LLMError):
             chat(self.cfg(), [])
+
+
+class TestCacheAndBudget(ServerCase):
+    """缓存与预算：直接对应「20 元额度」这件事。"""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("LLM_NO_CACHE", None)      # 这组用例要验证缓存本身
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = os.path.join(self.tmp.name, "cache.json")
+        self.ledger = os.path.join(self.tmp.name, "usage.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        os.environ["LLM_NO_CACHE"] = "1"
+        super().tearDown()
+
+    def test_second_identical_call_hits_cache(self):
+        _Handler.queue = [(200, self.completion("答案"))]
+        a = chat(self.cfg(), [{"role": "user", "content": "hi"}], cache_path=self.cache)
+        b = chat(self.cfg(), [{"role": "user", "content": "hi"}], cache_path=self.cache)
+        self.assertFalse(a.from_cache)
+        self.assertTrue(b.from_cache)
+        self.assertEqual(b.text, "答案")
+        self.assertEqual(len(_Handler.seen), 1, "缓存命中不应再发请求")
+
+    def test_different_prompt_not_cached(self):
+        _Handler.queue = [(200, self.completion("一")), (200, self.completion("二"))]
+        chat(self.cfg(), [{"role": "user", "content": "a"}], cache_path=self.cache)
+        r = chat(self.cfg(), [{"role": "user", "content": "b"}], cache_path=self.cache)
+        self.assertFalse(r.from_cache)
+        self.assertEqual(len(_Handler.seen), 2)
+
+    def test_budget_records_cost(self):
+        _Handler.queue = [(200, self.completion("ok", pt=1_000_000, ct=0))]
+        budget = Budget(limit_cny=20.0, path=self.ledger, price_in=2.0, price_out=8.0)
+        chat(self.cfg(), [{"role": "user", "content": "hi"}],
+             budget=budget, cache_path=self.cache)
+        # 100 万输入 token × ¥2/M = ¥2
+        self.assertAlmostEqual(budget.spent_cny, 2.0, places=6)
+        self.assertEqual(budget.calls, 1)
+
+    def test_budget_persists_and_blocks_when_exhausted(self):
+        b = Budget(limit_cny=1.0, path=self.ledger)
+        b.record(1_000_000, 0)          # 花掉 ¥2，超过上限
+        reloaded = Budget.load(self.ledger, limit_cny=1.0)
+        self.assertAlmostEqual(reloaded.spent_cny, 2.0, places=6)
+        with self.assertRaises(LLMError) as ctx:
+            reloaded.check()
+        self.assertIn("预算已用完", str(ctx.exception))
+
+    def test_cache_hit_does_not_charge(self):
+        _Handler.queue = [(200, self.completion("x", pt=500_000, ct=0))]
+        budget = Budget(limit_cny=20.0, path=self.ledger)
+        chat(self.cfg(), [{"role": "user", "content": "hi"}],
+             budget=budget, cache_path=self.cache)
+        spent = budget.spent_cny
+        chat(self.cfg(), [{"role": "user", "content": "hi"}],
+             budget=budget, cache_path=self.cache)
+        self.assertAlmostEqual(budget.spent_cny, spent, places=6)
+
+    def test_no_budget_still_works(self):
+        _Handler.queue = [(200, self.completion("ok"))]
+        r = chat(self.cfg(), [{"role": "user", "content": "hi"}], cache_path=self.cache)
+        self.assertEqual(r.text, "ok")
 
 
 class TestEnvConfig(unittest.TestCase):

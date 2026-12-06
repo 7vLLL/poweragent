@@ -17,7 +17,7 @@ import sys
 from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
 from .circuits import boost_5v, buck_adj, ldo_3v3
 from .devices import DEVICES, check_pins_against_live
-from .llm import LLMError, from_env
+from .llm import Budget, LLMError, from_env
 from .nlu import RequirementError, parse_requirement
 from .plan import explain_design, make_plan
 from .report import render as render_report
@@ -193,6 +193,7 @@ def _print_ask(args: argparse.Namespace) -> int:
     """一句话需求 → 方案。规则优先；规则判不出时才调用模型。"""
     config = None
     note = ""
+    budget = Budget.load(limit_cny=args.budget)
     if not args.no_llm:
         try:
             config = from_env(args.provider, args.model)
@@ -201,9 +202,10 @@ def _print_ask(args: argparse.Namespace) -> int:
             print("提示：未找到模型凭证，本次只用规则解析（不调用模型）")
         else:
             print(f"模型：{config.describe()}（密钥不出现在输出中）")
+            print(f"额度：{budget.describe()}")
 
     try:
-        req = parse_requirement(args.text, config)
+        req = parse_requirement(args.text, config, budget)
     except RequirementError as exc:
         print(f"需求解析失败：{exc}")
         if note:
@@ -235,7 +237,7 @@ def _print_ask(args: argparse.Namespace) -> int:
             print("提示：未配置模型凭证，跳过设计说明（其余部分不依赖模型）")
         else:
             try:
-                explanation, stray = explain_design(plan, config)
+                explanation, stray = explain_design(plan, config, budget)
             except LLMError as exc:
                 print(f"设计说明生成失败（不影响方案本身）：{exc}")
             else:
@@ -249,9 +251,23 @@ def _print_ask(args: argparse.Namespace) -> int:
         pathlib_write(args.report, render_report(plan, args.text, explanation, stray))
         print(f"报告已写出：{args.report}")
 
+    if not args.no_llm and config is not None:
+        print(f"额度：{budget.describe()}")
     if args.gen:
         return _generate(plan.spec, args.json)
     print("未生成工程（加 --gen 才会写入客户端）")
+    return 0
+
+
+def _print_cost(args: argparse.Namespace) -> int:
+    budget = Budget.load(limit_cny=args.budget)
+    print(f"额度：{budget.describe()}")
+    print(f"单价假设：输入 ¥{budget.price_in}/M，输出 ¥{budget.price_out}/M"
+          "（可用 LLM_PRICE_IN / LLM_PRICE_OUT 覆盖）")
+    if budget.calls:
+        avg = budget.spent_cny / budget.calls
+        print(f"平均每次 ¥{avg:.4f}")
+    print(f"账本文件：{budget.path}（已加入 .gitignore）")
     return 0
 
 
@@ -324,7 +340,13 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--report", default=None, help="把方案写成 Markdown 文件")
     a.add_argument("--gen", action="store_true", help="生成真实工程（需要客户端）")
     a.add_argument("--json", action="store_true", help="生成结果额外输出 JSON")
+    a.add_argument("--budget", type=float, default=None,
+                   help=f"本次额度上限（元），默认读取 LLM_BUDGET_CNY，否则 20")
     a.set_defaults(func=_print_ask)
+
+    c = sub.add_parser("cost", help="查看模型花费账本与剩余额度")
+    c.add_argument("--budget", type=float, default=None)
+    c.set_defaults(func=_print_cost)
     return p
 
 

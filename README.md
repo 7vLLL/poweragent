@@ -26,14 +26,14 @@
 | `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，含四层自检 | 45 项 |
 | `poweragent/devices.py` | 器件表、按值选型、主控额定校验（含三类拓扑模板的用例） | 52 项 |
 | `poweragent/circuits.py` | LDO / Buck / Boost 三类拓扑的连接模板 | 同上 |
-| `poweragent/llm.py` | 模型客户端：OpenAI 兼容协议、重试、密钥脱敏、`.env` 读取 | 24 项 |
+| `poweragent/llm.py` | 模型客户端：兼容协议、重试、密钥脱敏、`.env` 读取、预算与缓存 | 30 项 |
 | `poweragent/nlu.py` | 需求解析：规则优先，模型兜底，字段本地校验 | 23 项 |
 | `poweragent/plan.py` | 需求→拓扑→电路编排，设计说明与「自造数字」检测 | 11 项 |
 | `poweragent/report.py` | Markdown 报告：数字来自代码，模型文字单列 | 7 项 |
 | `poweragent/cli.py` | 命令行（`calc` / `validate` / `gen` / `ask`） | 11 项 |
 | `poweragent/tests/test_sweep.py` | 工况扫描：336 组合只允许可读拒绝或成功自洽 | 4 项 |
 
-合计 **219 项**，全绿。
+合计 **225 项**，全绿。
 
 **三类拓扑端到端跑通，DRC 全部 0 违例**
 
@@ -132,6 +132,23 @@ LLM_MODEL=<模型名>
   `finish_reason=length` 直接报错，不把半句话当结果
 - 一次「解析 + 说明」约 1000 token，按国产模型定价不到 ¥0.01
 
+### 额度控制（额度有限，做了四道闸）
+
+| 机制 | 行为 |
+|---|---|
+| 硬上限 | 默认 ¥20，超限**直接拒绝调用**并提示走 `--no-llm`；`--budget` 或 `LLM_BUDGET_CNY` 可改 |
+| 花费账本 | 每次调用记账到 `.llm_usage.json`（已 gitignore），`python -m poweragent cost` 随时查 |
+| 结果缓存 | 同一请求第二次直接命中本地缓存，**不再产生费用**（实测：第二次账本金额不变） |
+| 规则优先 | 能用正则解析的需求不调模型；计算与生成全程不花钱 |
+
+实测一次性真实调用：**1156 token，¥0.0059**（按 ¥2/M 输入、¥8/M 输出这一偏高的假设估算）。
+按此推算 ¥20 约可跑 **3000 次以上**；重复演示同一句话不额外计费。
+
+```bash
+python -m poweragent cost                      # 看已花与剩余
+python -m poweragent ask "..." --no-llm        # 完全免费
+```
+
 ```bash
 # 不需要模型：规则解析
 python -m poweragent ask "输入12V 输出3.3V 2A" --no-llm
@@ -147,7 +164,7 @@ python -m poweragent ask "帮我做个从两节锂电池升到5V、1安的电源
 | 1 | `python -m poweragent calc --vin 12 --vout 3.3 --iout 2` | 判定为 `buck`，占空比 0.3235（含效率估算）/ 0.2750（理想）、电感 7.97 µH、饱和电流要求 ≥ 2.990 A、输出电容 4.55 µF、反馈分压 Rtop 31250 Ω | 否 |
 | 2 | `python -m poweragent validate --topology buck` | `器件：7 个，网络：6 个`，`反馈分压：上臂 31600 Ω / 下臂 10000 Ω → 实际 3.33 V（目标 3.30 V，误差 1.1%）`，`校验通过` | 否 |
 | 3 | `python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project Demo` | `引线：18 条`、`几何自检：通过`、`DRC：0 违例`，退出码 0；器件按计算结果选择（上臂 31.6k、下臂 10k、电感 10µH、输出电容 4.7µF） | 是 |
-| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 219 tests ... OK` | 否 |
+| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 225 tests ... OK` | 否 |
 | 5 | `python -m poweragent ask "输入12V 输出3.3V 2A" --no-llm` | 打印 `需求：输入 12V → 输出 3.3V / 2A（规则解析）`、拓扑 `buck`、`上臂 31600 Ω … 实际 3.33 V（误差 1.1%）`、电感 10µH、输出电容 4.7µF，退出码 0 | 否 |
 | 6 | `python -m poweragent ask "3.7-4.2V 升压到5V 1A" --explain --report plan.md` | 额外打印一段模型生成的设计说明，并写出 `plan.md`（含第 7 节与限制声明） | 需模型凭证 |
 
@@ -202,7 +219,7 @@ poweragent/
 │   ├── plan.py             # 编排与设计说明
 │   ├── report.py           # Markdown 报告
 │   ├── cli.py              # 命令行入口
-│   └── tests/              # 219 项单元测试
+│   └── tests/              # 225 项单元测试
 ├── docs/
 │   ├── 立项方案.md
 │   ├── 技术验证报告.md

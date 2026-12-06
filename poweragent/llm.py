@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -105,6 +106,16 @@ _ENV_SETUP_HELP = """未找到模型凭证。任选一种方式设置后重试�
 """
 
 
+# 计价假设（人民币/百万 token）。默认取 DeepSeek 官方档位作上限估计，
+# 实测这条网关单价更低，因此估算偏保守。可用环境变量覆盖。
+DEFAULT_PRICE_IN = 2.0
+DEFAULT_PRICE_OUT = 8.0
+DEFAULT_BUDGET_CNY = 20.0
+
+LEDGER_PATH = ".llm_usage.json"
+CACHE_PATH = ".llm_cache.json"
+
+
 class LLMError(RuntimeError):
     """模型调用失败的统一异常。消息面向用户，可直接打印。"""
 
@@ -127,6 +138,76 @@ class LLMConfig:
 
 
 @dataclass
+class Budget:
+    """花费账本与硬上限。
+
+    目的很直接：额度有限，不能在演示时不知不觉花超。
+    每次调用前检查余额，调用后记账；缓存命中不记账。
+    """
+    limit_cny: float = DEFAULT_BUDGET_CNY
+    spent_cny: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    calls: int = 0
+    path: str = LEDGER_PATH
+    price_in: float = DEFAULT_PRICE_IN
+    price_out: float = DEFAULT_PRICE_OUT
+
+    @classmethod
+    def load(cls, path: str = LEDGER_PATH, limit_cny: float | None = None) -> "Budget":
+        limit = limit_cny if limit_cny is not None else float(
+            os.environ.get("LLM_BUDGET_CNY", DEFAULT_BUDGET_CNY))
+        b = cls(limit_cny=limit, path=path,
+                price_in=float(os.environ.get("LLM_PRICE_IN", DEFAULT_PRICE_IN)),
+                price_out=float(os.environ.get("LLM_PRICE_OUT", DEFAULT_PRICE_OUT)))
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                b.spent_cny = float(data.get("spent_cny", 0))
+                b.prompt_tokens = int(data.get("prompt_tokens", 0))
+                b.completion_tokens = int(data.get("completion_tokens", 0))
+                b.calls = int(data.get("calls", 0))
+            except (OSError, ValueError):
+                pass          # 账本损坏不影响主流程，按零起算
+        return b
+
+    @property
+    def remaining(self) -> float:
+        return max(0.0, self.limit_cny - self.spent_cny)
+
+    def check(self) -> None:
+        if self.spent_cny >= self.limit_cny:
+            raise LLMError(
+                f"预算已用完：已花 ¥{self.spent_cny:.4f} / 上限 ¥{self.limit_cny:.2f}。"
+                "可用 --no-llm 走规则解析，或调高 LLM_BUDGET_CNY")
+
+    def record(self, prompt_tokens: int, completion_tokens: int) -> None:
+        cost = (prompt_tokens * self.price_in + completion_tokens * self.price_out) / 1e6
+        self.spent_cny += cost
+        self.prompt_tokens += prompt_tokens
+        self.completion_tokens += completion_tokens
+        self.calls += 1
+        self.save()
+
+    def save(self) -> None:
+        try:
+            with open(self.path, "w", encoding="utf-8") as fh:
+                json.dump({"spent_cny": round(self.spent_cny, 6),
+                           "limit_cny": self.limit_cny,
+                           "prompt_tokens": self.prompt_tokens,
+                           "completion_tokens": self.completion_tokens,
+                           "calls": self.calls}, fh, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+
+    def describe(self) -> str:
+        return (f"已花 ¥{self.spent_cny:.4f} / 上限 ¥{self.limit_cny:.2f}"
+                f"（剩 ¥{self.remaining:.4f}，{self.calls} 次调用，"
+                f"{self.prompt_tokens + self.completion_tokens} token）")
+
+
+@dataclass
 class ChatResult:
     text: str
     prompt_tokens: int = 0
@@ -134,6 +215,7 @@ class ChatResult:
     attempts: int = 1
     finish_reason: str = ""      # stop / length / content_filter …
     reasoning_tokens: int = 0    # 推理型模型（如 deepseek-v4-flash）单独计的 token
+    from_cache: bool = False     # 命中本地缓存时不产生费用
 
     @property
     def total_tokens(self) -> int:
@@ -187,8 +269,38 @@ def _redact(text: str, key: str) -> str:
     return text
 
 
+def _cache_key(config: LLMConfig, messages: list[dict[str, str]],
+               temperature: float, max_tokens: int) -> str:
+    raw = json.dumps({"m": config.model, "ms": messages, "t": temperature,
+                      "x": max_tokens}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _load_cache(path: str) -> dict:
+    if os.environ.get("LLM_NO_CACHE"):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_cache(path: str, data: dict) -> None:
+    if os.environ.get("LLM_NO_CACHE"):
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+    except OSError:
+        pass
+
+
 def chat(config: LLMConfig, messages: list[dict[str, str]],
-         temperature: float = 0.0, max_tokens: int = 800) -> ChatResult:
+         temperature: float = 0.0, max_tokens: int = 800,
+         budget: Budget | None = None,
+         cache_path: str = CACHE_PATH) -> ChatResult:
     """调用对话补全接口，返回文本与 token 用量。
 
     只对「网络错误、429、5xx」做最多 `max_retries` 次重试；4xx 属于请求本身有问题，
@@ -198,6 +310,16 @@ def chat(config: LLMConfig, messages: list[dict[str, str]],
         raise LLMError("messages 不能为空")
     if not config.model:
         raise LLMError("未指定模型名；请设置 LLM_MODEL 或使用 --model")
+    if budget is not None:
+        budget.check()
+
+    key = _cache_key(config, messages, temperature, max_tokens)
+    cache = _load_cache(cache_path)
+    if key in cache:
+        item = cache[key]
+        return ChatResult(text=str(item.get("text", "")),
+                          finish_reason=str(item.get("finish", "stop")),
+                          from_cache=True)
 
     body = json.dumps({"model": config.model, "messages": messages,
                        "temperature": temperature, "max_tokens": max_tokens,
@@ -215,7 +337,12 @@ def chat(config: LLMConfig, messages: list[dict[str, str]],
         try:
             with urllib.request.urlopen(req, timeout=config.timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
-            return _parse_response(raw, attempt)
+            result = _parse_response(raw, attempt)
+            if budget is not None:
+                budget.record(result.prompt_tokens, result.completion_tokens)
+            cache[key] = {"text": result.text, "finish": result.finish_reason}
+            _save_cache(cache_path, cache)
+            return result
         except urllib.error.HTTPError as exc:
             detail = _read_error_body(exc)
             last_error = _redact(f"HTTP {exc.code}：{detail}", config.api_key)

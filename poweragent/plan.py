@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from .builder import Spec
 from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
 from .circuits import BUCK_VREF, BOOST_VREF, boost_5v, buck_adj, ldo_3v3
-from .llm import LLMConfig, LLMError, chat
+from .llm import Budget, LLMConfig, LLMError, chat
 from .nlu import Requirement
 
 BUILDERS = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
@@ -97,7 +97,8 @@ _EXPLAIN_SYSTEM = """你是电源设计审阅者。根据给定事实，用中�
 - 不要输出 Markdown 表格，不要加标题，直接写正文。"""
 
 
-def explain_design(plan: Plan, config: LLMConfig) -> tuple[str, list[str]]:
+def explain_design(plan: Plan, config: LLMConfig,
+                   budget: Budget | None = None) -> tuple[str, list[str]]:
     """让模型写文字说明，并检查它有没有编造数字。
 
     返回 (说明文本, 可疑数字列表)。可疑数字非空时由报告显式标注，
@@ -128,7 +129,8 @@ def explain_design(plan: Plan, config: LLMConfig) -> tuple[str, list[str]]:
         {"role": "system", "content": _EXPLAIN_SYSTEM},
         {"role": "user", "content": "事实如下（JSON）：\n" + json.dumps(
             facts, ensure_ascii=False, indent=2)},
-    ], temperature=0.2, max_tokens=2000)   # 推理模型的 reasoning token 也计入预算
+    ], temperature=0.2, max_tokens=2000,   # 推理模型的 reasoning token 也计入预算
+        budget=budget)
     if result.finish_reason == "length":
         raise ValueError(
             f"说明文字被截断（推理占用 {result.reasoning_tokens} token，"

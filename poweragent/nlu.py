@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .llm import LLMConfig, LLMError, chat, extract_json_object
+from .llm import Budget, LLMConfig, LLMError, chat, extract_json_object
 
 # 全角数字/符号 → 半角，避免「３．３Ｖ」解析不到
 _FULLWIDTH = str.maketrans("０１２３４５６７８９．ＶＡ～－", "0123456789.VA~-")
@@ -194,12 +194,14 @@ _LLM_SYSTEM = """你是电源需求解析器。把用户的一句话需求转成
 - 只输出一行 JSON 对象，不要 Markdown 代码块。"""
 
 
-def parse_requirement_llm(text: str, config: LLMConfig) -> Requirement:
+def parse_requirement_llm(text: str, config: LLMConfig,
+                          budget: Budget | None = None) -> Requirement:
     """模型解析 + 本地校验。任何一项不合规都报错，不降级使用。"""
     result = chat(config, [
         {"role": "system", "content": _LLM_SYSTEM},
         {"role": "user", "content": f"需求原文：{text}"},
-    ], temperature=0.0, max_tokens=1200)   # 推理型模型的 reasoning token 也计入预算
+    ], temperature=0.0, max_tokens=1200,   # 推理型模型的 reasoning token 也计入预算
+        budget=budget)
 
     if result.finish_reason == "length":
         raise RequirementError(
@@ -248,13 +250,14 @@ def parse_requirement_llm(text: str, config: LLMConfig) -> Requirement:
     return req
 
 
-def parse_requirement(text: str, config: Optional[LLMConfig] = None) -> Requirement:
+def parse_requirement(text: str, config: Optional[LLMConfig] = None,
+                      budget: Budget | None = None) -> Requirement:
     """规则优先；规则判不出时才用模型；都没有就给出可操作的报错。"""
     req = parse_requirement_rules(text)
     if req is not None:
         return req
     if config is not None:
-        return parse_requirement_llm(text, config)
+        return parse_requirement_llm(text, config, budget)
     raise RequirementError(
         f"无法从「{text}」确定输入/输出/电流。请写成「输入12V，输出3.3V，2A」这种形式；"
         "或配置模型凭证后由模型解析（见 `python -m poweragent ask --help`）")
