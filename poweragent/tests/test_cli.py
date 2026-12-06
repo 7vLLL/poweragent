@@ -66,9 +66,9 @@ class TestValidateCommand(unittest.TestCase):
         self.assertEqual(code, 2)
 
     def test_out_of_table_current_returns_2(self):
-        """器件表凑不出所需电感时必须报错退出，不能静默降级。"""
-        code, _ = run_cli(["validate", "--topology", "buck", "--vin", "12",
-                           "--vout", "2.4", "--iout", "1"])
+        """器件表凑不出所需电感时必须报错退出，不能静默降级（9V→1.2V/0.1A 需约 69µH）。"""
+        code, _ = run_cli(["validate", "--topology", "buck", "--vin", "9",
+                           "--vout", "1.2", "--iout", "0.1"])
         self.assertEqual(code, 2)
 
 

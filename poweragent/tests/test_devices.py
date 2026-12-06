@@ -354,8 +354,9 @@ class TestOutOfTableRejection(unittest.TestCase):
     """表内没有合适档位时必须明确拒绝，并说明缺什么。"""
 
     def test_buck_inductor_out_of_range(self):
+        """9V→1.2V/0.1A 需约 69µH，表内最大 22µH，必须拒绝。"""
         with self.assertRaises(ValueError) as ctx:
-            buck_adj(vin=12, vout=2.4, iout=1)     # 需 12.8µH，表内最大 10µH
+            buck_adj(vin=9, vout=1.2, iout=0.1)
         self.assertIn("没有不小于", str(ctx.exception))
 
     def test_ldo_fixed_output_only(self):

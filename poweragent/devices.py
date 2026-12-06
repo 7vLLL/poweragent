@@ -141,6 +141,31 @@ DEVICES: dict[str, DeviceEntry] = {
         pins={"1": 1, "2": 2},
         value=75_000.0,
     ),
+    # === 以下 11 个料号于 2026-12-06 逐个精确检索确认存在（引脚数 2），
+    #     名称与库内完全一致；参数仍取不到（description 为空），只知标称值 ===
+    "res_13k": DeviceEntry(key="res_13k", device="RC0603FR-0713KL", role="res",
+                           pins={"1": 1, "2": 2}, value=13_000.0),
+    "res_20k": DeviceEntry(key="res_20k", device="RC0603FR-0720KL", role="res",
+                           pins={"1": 1, "2": 2}, value=20_000.0),
+    "res_24k": DeviceEntry(key="res_24k", device="RC0603FR-0724KL", role="res",
+                           pins={"1": 1, "2": 2}, value=24_000.0),
+    "res_33k": DeviceEntry(key="res_33k", device="RC0603FR-0733KL", role="res",
+                           pins={"1": 1, "2": 2}, value=33_000.0),
+    "res_47k": DeviceEntry(key="res_47k", device="RC0603FR-0747KL", role="res",
+                           pins={"1": 1, "2": 2}, value=47_000.0),
+    "res_52k3": DeviceEntry(key="res_52k3", device="RC0603FR-0752K3L", role="res",
+                            pins={"1": 1, "2": 2}, value=52_300.0),
+    "res_100k": DeviceEntry(key="res_100k", device="RC0603FR-07100KL", role="res",
+                            pins={"1": 1, "2": 2}, value=100_000.0),
+    "res_150k": DeviceEntry(key="res_150k", device="RC0603FR-07150KL", role="res",
+                            pins={"1": 1, "2": 2}, value=150_000.0),
+    "ind_6u8": DeviceEntry(key="ind_6u8", device="SWPA6045S6R8MT", role="ind",
+                           pins={"1": 1, "2": 2}, value=6.8e-6),
+    "ind_15u": DeviceEntry(key="ind_15u", device="SWPA6045S150MT", role="ind",
+                           pins={"1": 1, "2": 2}, value=15e-6),
+    "ind_22u": DeviceEntry(key="ind_22u", device="SWPA6045S220MT", role="ind",
+                           pins={"1": 1, "2": 2}, value=22e-6),
+
     # 电阻：库内存在，取不到参数
     "res_10k_0603": DeviceEntry(
         key="res_10k_0603",
@@ -226,6 +251,10 @@ def pick_divider(vout: float, vref: float, r_bottom: float = 10_000.0,
     只允许**同值电阻串联**（最多 max_series 颗），避免组合爆炸；
     误差超过 max_error 直接抛错——宁可拒绝生成，也不给一个输出电压偏一截的电路。
 
+    选优时给颗粒数加了一点代价（每多一颗按 1 个百分点误差折算）：
+    否则「3 颗 24k 误差 1.8%」会击败「1 颗 75k 误差 2.3%」——多两颗料、多两个焊点，
+    只为 0.5 个百分点，工程上不划算。
+
     注意「串联」是调用方的责任：本函数返回颗数，电路模板必须把它们首尾串起来
     （VOUT→R1→中点→R2→FB）。早期模板把多颗电阻都接在 VOUT 与 FB 之间，
     等于并联，实际阻值只有 1/n，3.3V 目标会输出 1.6V 类错误由此而来。
@@ -250,8 +279,9 @@ def pick_divider(vout: float, vref: float, r_bottom: float = 10_000.0,
         actual = entry.value * n
         actual_vout = vref * (1 + actual / r_bottom)
         err = abs(actual / target - 1)
-        if best is None or err < best[4]:
-            best = (entry, n, actual, actual_vout, err)
+        cost = err + 0.01 * (n - 1)     # 每多一颗折算 1 个百分点
+        if best is None or cost < best[5]:
+            best = (entry, n, actual, actual_vout, err, cost)
 
     if best is None or best[4] > max_error:
         cands = sorted({d.value for d in DEVICES.values() if d.role == "res"})
@@ -259,7 +289,7 @@ def pick_divider(vout: float, vref: float, r_bottom: float = 10_000.0,
             f"器件表无法满足 {vout}V 反馈分压：需上臂 {target:.0f}Ω，"
             f"现有阻值 {cands} 组合后最小误差仍为 {best[4]*100:.1f}%"
             if best else f"器件表无法满足 {vout}V 反馈分压")
-    return best
+    return best[:5]
 
 
 def check_ratings(entry: DeviceEntry, vin: float, iout: float) -> list[str]:
