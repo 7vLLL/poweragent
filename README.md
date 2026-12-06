@@ -23,13 +23,31 @@
 |---|---|---|
 | `poweragent/devparam.py` | 解析器件参数字符串，支持 `100nF` / `4.7uH` / `1.2A` 等单位换算 | 14 项 |
 | `poweragent/calc.py` | Buck / Boost / LDO 参数计算与拓扑推荐规则 | 16 项 |
+| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，并跑 DRC 自检 | 15 项 |
+
+**端到端已跑通**：LDO 电路（AMS1117-3.3 + 两颗 100nF）——3 器件、7 条引线、3 个网络，17 秒生成，**DRC 0 违例**。
+
+```bash
+python -c "
+from poweragent.builder import Part, Net, Spec, run, summarize_drc
+spec = Spec('LdoV2',
+  parts=[Part('U1','AMS1117-3.3_C6186',300,300),
+         Part('C1','CC0603KRX7R9BB104',150,400),
+         Part('C2','CC0603KRX7R9BB104',450,400)],
+  nets=[Net('VIN',['C1.1','U1.3']),
+        Net('GND',['C1.2','U1.1','C2.2']),
+        Net('VOUT',['C2.1','U1.2','U1.4'])])
+r = run(spec)
+print(summarize_drc(r.get('value',{}).get('drcPass')))
+"
+```
 
 **未实现**
 
-- 工程生成器（建工程、放器件、连线）—— 链路已验证，尚未封装成模块
-- 器件参数表（本地维护的 C 编号 → 参数）
+- 器件参数表（本地维护的 C 编号 → 参数）与自动选型
 - 模型接入（需 API key）
-- DRC 自检
+- 多方案权衡与设计报告
+- Buck / Boost 的完整电路生成（目前只验证了 LDO）
 
 ---
 
@@ -38,7 +56,7 @@
 无第三方依赖，Python 3.10+。
 
 ```bash
-# 全部测试（应为 30 项通过）
+# 全部测试（应为 45 项通过）
 python -m unittest discover -s poweragent/tests
 
 # 单看某个算例
@@ -67,7 +85,8 @@ poweragent/
 ├── poweragent/
 │   ├── devparam.py         # 器件参数解析
 │   ├── calc.py             # 电源参数计算与拓扑规则
-│   └── tests/              # 30 项单元测试
+│   ├── builder.py          # 工程生成 + DRC 自检
+│   └── tests/              # 45 项单元测试
 ├── docs/
 │   ├── 立项方案.md
 │   └── 技术验证报告.md
