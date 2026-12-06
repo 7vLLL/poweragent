@@ -82,6 +82,17 @@ class Spec:
                 a, b = parts[i], parts[j]
                 if abs(a.x - b.x) < 2 * self.stub and abs(a.y - b.y) < 2 * self.stub:
                     problems.append(f"器件 {a.des} 与 {b.des} 距离过近（{a.x},{a.y} / {b.x},{b.y}）")
+        pin_owner: dict[str, str] = {}
+        for n in self.nets:
+            if not n.name or not n.name.strip():
+                problems.append("网络名不能为空")
+            elif any(ch in n.name for ch in " ;\t"):
+                problems.append(f"网络名不能含空格或分号：{n.name!r}")
+            for pin in n.pins:
+                prev = pin_owner.get(pin)
+                if prev is not None and prev != n.name:
+                    problems.append(f"引脚 {pin} 被两个网络引用（{prev} 与 {n.name}），会短路")
+                pin_owner[pin] = n.name
         for n in self.nets:
             if len(n.pins) < 2:
                 problems.append(f"网络 {n.name} 只有 {len(n.pins)} 个引脚，无法连线")

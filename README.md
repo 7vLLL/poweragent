@@ -61,24 +61,51 @@ print(summarize_drc(r.get('value',{}).get('drcPass')))
 
 ---
 
-## 运行
+## 安装
 
 无第三方依赖，Python 3.10+。
 
 ```bash
-# 全部测试（应为 67 项通过）
-python -m unittest discover -s poweragent/tests
-
-# 单看某个算例
-python -c "
-from poweragent.calc import buck_calc, recommend_topology
-print(recommend_topology(12, 12, 3.3, 2))
-r = buck_calc(12, 3.3, 2)
-print(f'占空比 {r.duty:.3f}, 电感 {r.inductance_h*1e6:.2f}uH, Isat>={r.required_isat_a:.2f}A')
-"
+git clone https://github.com/7vLLL/poweragent.git
+cd poweragent
 ```
 
----
+可选装成命令（需要环境内有 setuptools）：
+
+```bash
+pip install -e .
+poweragent --help
+```
+
+不装也能直接用 `python -m poweragent`，功能一致。
+
+生成真实工程需要本机已安装嘉立创EDA 专业版及其 CLI（`lceda-pro`）；**参数计算与校验不需要客户端**。
+
+## 四个可运行案例
+
+| # | 命令 | 预期结果 | 需要客户端 |
+|---|---|---|---|
+| 1 | `python -m poweragent calc --vin 12 --vout 3.3 --iout 2` | 判定为 `buck`，占空比 0.3235、电感 9.38 µH、饱和电流要求 ≥ 2.990 A、输出电容 4.55 µF、反馈分压 Rtop 31250 Ω | 否 |
+| 2 | `python -m poweragent validate --topology buck` | `器件：7 个，网络：6 个`，`校验通过` | 否 |
+| 3 | `python -m poweragent gen --topology ldo --project Demo` | `引线：8 条`、`几何自检：通过`、`DRC：0 违例`，退出码 0；生成物在客户端的工程目录下 | 是 |
+| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 75 tests ... OK` | 否 |
+
+案例 1、2、4 在没有装客户端的机器上也能跑完，用于核验计算逻辑与电路规格。
+
+非法输入会明确报错而不是给出错误结果：
+
+```bash
+python -m poweragent calc --vin 12 --vout 3.3 --iout -1
+# 错误：输出电流必须为正，收到 -1.0   （退出码 2）
+```
+
+## 三种拓扑的生成结果
+
+| 拓扑 | 主控 | 器件 | 网络 | 引线 | 三层自检 |
+|---|---|---|---|---|---|
+| `ldo` | AMS1117-3.3 | 3 | 3 | 8 | 规格 ✓ / 几何 ✓ / DRC 0 |
+| `buck` | TPS54302 | 7 | 6 | 18 | 规格 ✓ / 几何 ✓ / DRC 0 |
+| `boost` | MT3608 + SS34 | 7 | 5 | 17 | 规格 ✓ / 几何 ✓ / DRC 0（NC 脚按设计意图过滤） |
 
 ## 设计原则
 

@@ -155,7 +155,18 @@ def recommend_topology(vin_min: float, vin_max: float, vout: float, iout: float,
 
     规则顺序刻意固定，保证同一输入永远得到同一结论；模型只能在
     `needs_model=True` 的场景下参与，此函数本身不依赖模型。
+
+    参数先做合理性校验：负电流会让功耗算成负数，从而把开关方案误判成
+    线性方案（实测 -1A 时输出 -8.70W ≤ 0.5W，判为 LDO 可行）。
     """
+    if iout <= 0:
+        raise ValueError(f"输出电流必须为正，收到 {iout}")
+    if vout <= 0:
+        raise ValueError(f"输出电压必须为正，收到 {vout}")
+    if vin_min <= 0 or vin_max <= 0:
+        raise ValueError(f"输入电压必须为正，收到 {vin_min}~{vin_max}")
+    if vin_min > vin_max:
+        raise ValueError(f"输入范围颠倒：{vin_min} > {vin_max}")
     if vin_max < vout:
         return "boost", f"最高输入 {vin_max}V 低于输出 {vout}V，必须升压"
     if vin_min > vout:

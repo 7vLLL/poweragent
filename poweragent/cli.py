@@ -1,0 +1,156 @@
+"""命令行入口。
+
+两个子命令刻意分开：
+
+- `calc` 只做计算，不碰客户端，没有安装嘉立创EDA 也能跑——评委验证核心逻辑用它；
+- `gen` 会生成真实工程，需要本地客户端与 CLI。
+
+这样即使评审环境没有装客户端，也能核验参数计算是否正确。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
+from .circuits import boost_5v, buck_adj, ldo_3v3
+
+
+def _print_calc(args: argparse.Namespace) -> int:
+    topo, why = recommend_topology(args.vin, args.vin, args.vout, args.iout)
+    print(f"拓扑建议：{topo}")
+    print(f"理由：{why}")
+    print()
+
+    if topo == "ldo":
+        r = ldo_check(args.vin, args.vout, args.iout)
+        print(f"功耗：{r.dissipation_w:.3f} W")
+        print(f"效率：{r.efficiency * 100:.1f} %")
+        print(f"估算结温：{r.tj_est_c:.1f} ℃")
+        print(f"可行：{'是' if r.feasible else '否'}")
+        for n in r.notes:
+            print(f"  提示：{n}")
+    elif topo == "buck":
+        r = buck_calc(args.vin, args.vout, args.iout)
+        print(f"占空比：{r.duty:.4f}")
+        print(f"电感：{r.inductance_h * 1e6:.2f} µH")
+        print(f"电感电流纹波：{r.delta_il_a:.3f} A")
+        print(f"峰值电流：{r.peak_current_a:.3f} A")
+        print(f"饱和电流要求：≥ {r.required_isat_a:.3f} A")
+        print(f"输出电容：{r.cout_f * 1e6:.2f} µF")
+        print(f"反馈分压：Rtop {r.fb_top_ohm:.0f} Ω / Rbottom {r.fb_bottom_ohm:.0f} Ω")
+        for n in r.notes:
+            print(f"  提示：{n}")
+    elif topo == "boost":
+        r = boost_calc(args.vin, args.vout, args.iout)
+        print(f"占空比：{r.duty:.4f}")
+        print(f"电感：{r.inductance_h * 1e6:.2f} µH")
+        print(f"峰值电流：{r.peak_current_a:.3f} A")
+        print(f"饱和电流要求：≥ {r.required_isat_a:.3f} A")
+        print(f"输出电容：{r.cout_f * 1e6:.2f} µF")
+        for n in r.notes:
+            print(f"  提示：{n}")
+    else:
+        print("该工况需要升降压拓扑，当前版本未实现生成，仅给出判断。")
+    return 0
+
+
+def _print_validate(args: argparse.Namespace) -> int:
+    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
+    spec = builders[args.topology](args.project or f"{args.topology.upper()}Demo")
+    problems = spec.validate()
+    print(f"拓扑：{config_name(args.topology)}")
+    print(f"器件：{len(spec.parts)} 个，网络：{len(spec.nets)} 个")
+    if problems:
+        print("校验未通过：")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print("校验通过")
+    return 0
+
+
+def config_name(topo: str) -> str:
+    return {"ldo": "LDO（AMS1117-3.3）", "buck": "Buck（TPS54302）",
+            "boost": "Boost（MT3608 + SS34）"}.get(topo, topo)
+
+
+def _print_gen(args: argparse.Namespace) -> int:
+    from .builder import filter_drc, run, summarize_collisions
+
+    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
+    spec = builders[args.topology](args.project or f"{args.topology.upper()}Gen")
+    problems = spec.validate()
+    if problems:
+        print("规格校验未通过：")
+        for p in problems:
+            print(f"  - {p}")
+        return 2
+
+    print(f"开始生成 {config_name(args.topology)} …")
+    result = run(spec)
+    if not result.get("ok"):
+        print(f"生成失败（阶段：{result.get('stage')}）")
+        hint = result.get("hint") or result.get("problems") or result.get("raw") or result.get("stderr")
+        if hint:
+            print(f"  {hint}")
+        return 3
+
+    v = result["value"]
+    stubs = [s for s in v.get("steps", []) if s.startswith("stub")]
+    print(f"引线：{len(stubs)} 条")
+    if v.get("errors"):
+        print("错误：")
+        for e in v["errors"]:
+            print(f"  - {e}")
+    coll = summarize_collisions(v.get("collisions"))
+    print(f"几何自检：{'通过' if not coll else str(len(coll)) + ' 处冲突'}")
+    for c in coll:
+        print(f"  - {c}")
+
+    drc = filter_drc(v.get("drcPass"), spec.allow_float, v.get("pins"))
+    print(f"DRC：{'0 违例' if not drc else str(len(drc)) + ' 条'}")
+    for d in drc:
+        print(f"  - {d}")
+    if args.json:
+        print(json.dumps({"stubs": len(stubs), "errors": v.get("errors"),
+                          "collisions": coll, "drc": drc}, ensure_ascii=False))
+    return 0 if not v.get("errors") and not coll and not drc else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="poweragent", description="电源方案生成 Agent")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("calc", help="只做参数计算，不依赖客户端")
+    c.add_argument("--vin", type=float, required=True, help="输入电压 V")
+    c.add_argument("--vout", type=float, required=True, help="输出电压 V")
+    c.add_argument("--iout", type=float, required=True, help="输出电流 A")
+    c.set_defaults(func=_print_calc)
+
+    v = sub.add_parser("validate", help="只校验电路规格，不生成")
+    v.add_argument("--topology", choices=["ldo", "buck", "boost"], required=True)
+    v.add_argument("--project", default=None)
+    v.set_defaults(func=_print_validate)
+
+    g = sub.add_parser("gen", help="生成真实工程并自检（需要客户端）")
+    g.add_argument("--topology", choices=["ldo", "buck", "boost"], required=True)
+    g.add_argument("--project", default=None)
+    g.add_argument("--json", action="store_true", help="额外输出机器可读结果")
+    g.set_defaults(func=_print_gen)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except (ValueError, KeyError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
