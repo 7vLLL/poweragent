@@ -17,6 +17,10 @@ import sys
 from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
 from .circuits import boost_5v, buck_adj, ldo_3v3
 from .devices import DEVICES, check_pins_against_live
+from .llm import LLMError, from_env
+from .nlu import RequirementError, parse_requirement
+from .plan import explain_design, make_plan
+from .report import render as render_report
 
 
 def _print_calc(args: argparse.Namespace) -> int:
@@ -111,17 +115,9 @@ def config_name(topo: str) -> str:
             "boost": "Boost（MT3608 + SS34）"}.get(topo, topo)
 
 
-def _print_gen(args: argparse.Namespace) -> int:
+def _generate(spec, json_out: bool) -> int:
+    """执行生成并输出自检结果。gen 与 ask 共用这一条路径，避免两套逻辑漂移。"""
     from .builder import filter_drc, project_exists, run, summarize_collisions
-
-    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
-    spec = _build(builders[args.topology], args)
-    problems = spec.validate()
-    if problems:
-        print("规格校验未通过：")
-        for p in problems:
-            print(f"  - {p}")
-        return 2
 
     # 同名工程会让客户端静默失败，先查磁盘再启动客户端，省去一次 20 秒的空跑
     exists = project_exists(spec.project)
@@ -130,7 +126,8 @@ def _print_gen(args: argparse.Namespace) -> int:
         print("  请换一个 --project 名称，或先删除该工程目录后重试")
         return 2
 
-    print(f"开始生成 {config_name(args.topology)} …")
+    topo = spec.facts.topology if spec.facts else ""
+    print(f"开始生成 {config_name(topo) if topo else spec.project} …")
     result = run(spec)
     if not result.get("ok"):
         print(f"生成失败（阶段：{result.get('stage')}）")
@@ -139,7 +136,6 @@ def _print_gen(args: argparse.Namespace) -> int:
             print(f"  {hint}")
         return 3
 
-    _print_facts(spec)
     v = result["value"]
     if v.get("fatal") == "duplicate":
         print("生成失败：工程名重复")
@@ -158,10 +154,8 @@ def _print_gen(args: argparse.Namespace) -> int:
     for c in coll:
         print(f"  - {c}")
 
-    # 器件表与运行时引脚对照：器件库更新导致引脚定义变化时，
-    # 这里会立刻报出来，而不是画出一块错板才发现。
-    # 一个器件都没放上时不做这项核对——否则每个引脚都会报「找不到」，
-    # 把真正的失败原因（如工程名重复）淹没在几十条派生报错里。
+    # 一个器件都没放上时不做引脚核对，否则每个引脚都会报「找不到」，
+    # 把真正的失败原因淹没在几十条派生报错里
     pin_problems = _verify_pins(spec, v.get("pins") or {}) if placed else []
     if not placed:
         print("器件表核对：跳过（没有任何器件被放置）")
@@ -174,12 +168,99 @@ def _print_gen(args: argparse.Namespace) -> int:
     print(f"DRC：{'0 违例' if not drc else str(len(drc)) + ' 条'}")
     for d in drc:
         print(f"  - {d}")
-    if args.json:
+    if json_out:
         print(json.dumps({"stubs": len(stubs), "errors": v.get("errors"),
                           "collisions": coll, "drc": drc,
                           "pinCheck": pin_problems}, ensure_ascii=False))
     bad = bool(v.get("errors")) or bool(coll) or bool(drc) or bool(pin_problems)
     return 1 if bad else 0
+
+
+def _print_gen(args: argparse.Namespace) -> int:
+    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
+    spec = _build(builders[args.topology], args)
+    problems = spec.validate()
+    if problems:
+        print("规格校验未通过：")
+        for p in problems:
+            print(f"  - {p}")
+        return 2
+    _print_facts(spec)
+    return _generate(spec, args.json)
+
+
+def _print_ask(args: argparse.Namespace) -> int:
+    """一句话需求 → 方案。规则优先；规则判不出时才调用模型。"""
+    config = None
+    note = ""
+    if not args.no_llm:
+        try:
+            config = from_env(args.provider, args.model)
+        except LLMError as exc:
+            note = str(exc)
+            print("提示：未找到模型凭证，本次只用规则解析（不调用模型）")
+        else:
+            print(f"模型：{config.describe()}（密钥不出现在输出中）")
+
+    try:
+        req = parse_requirement(args.text, config)
+    except RequirementError as exc:
+        print(f"需求解析失败：{exc}")
+        if note:
+            print()
+            print(note)
+        return 2
+    except LLMError as exc:
+        print(f"模型调用失败：{exc}")
+        return 2
+
+    print(f"需求：{req.summary()}（{'模型' if req.source == 'llm' else '规则'}解析）")
+    for a in req.assumptions:
+        print(f"  假设：{a}")
+
+    plan = make_plan(req, project=args.project)
+    print(f"拓扑：{plan.topology} — {plan.reason}")
+    if not plan.ok:
+        print(f"方案未成立：{plan.error}")
+        if args.report:
+            pathlib_write(args.report, render_report(plan, args.text))
+            print(f"已写出说明：{args.report}")
+        return 1
+
+    _print_facts(plan.spec)
+
+    explanation, stray = "", []
+    if args.explain:
+        if config is None:
+            print("提示：未配置模型凭证，跳过设计说明（其余部分不依赖模型）")
+        else:
+            try:
+                explanation, stray = explain_design(plan, config)
+            except LLMError as exc:
+                print(f"设计说明生成失败（不影响方案本身）：{exc}")
+            else:
+                print()
+                print("设计说明（模型生成）：")
+                print(explanation)
+                if stray:
+                    print(f"  注意：其中数字 {stray} 不在计算结果内，可能是模型推断")
+
+    if args.report:
+        pathlib_write(args.report, render_report(plan, args.text, explanation, stray))
+        print(f"报告已写出：{args.report}")
+
+    if args.gen:
+        return _generate(plan.spec, args.json)
+    print("未生成工程（加 --gen 才会写入客户端）")
+    return 0
+
+
+def pathlib_write(path: str, content: str) -> None:
+    import pathlib
+    target = pathlib.Path(path)
+    if target.parent and not target.parent.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
 
 
 def _verify_pins(spec, pins_index: dict) -> list[str]:
@@ -231,6 +312,19 @@ def build_parser() -> argparse.ArgumentParser:
     _add_spec_args(g)
     g.add_argument("--json", action="store_true", help="额外输出机器可读结果")
     g.set_defaults(func=_print_gen)
+
+    a = sub.add_parser("ask", help="一句话需求 → 方案（规则优先，模型兜底）")
+    a.add_argument("text", help='需求，如 "输入12V，输出3.3V，2A"')
+    a.add_argument("--provider", default="auto",
+                   help="模型厂商：auto/deepseek/openai/moonshot/zhipu/ollama/generic")
+    a.add_argument("--model", default=None, help="覆盖默认模型名")
+    a.add_argument("--no-llm", action="store_true", help="只用规则解析，不调用模型")
+    a.add_argument("--explain", action="store_true", help="让模型写设计说明")
+    a.add_argument("--project", default="PoweredDesign", help="生成的工程名")
+    a.add_argument("--report", default=None, help="把方案写成 Markdown 文件")
+    a.add_argument("--gen", action="store_true", help="生成真实工程（需要客户端）")
+    a.add_argument("--json", action="store_true", help="生成结果额外输出 JSON")
+    a.set_defaults(func=_print_ask)
     return p
 
 

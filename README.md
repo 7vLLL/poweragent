@@ -21,11 +21,19 @@
 
 | 模块 | 内容 | 测试 |
 |---|---|---|
-| `poweragent/devparam.py` | 解析器件参数字符串，支持 `100nF` / `4.7uH` / `1.2A` 等单位换算 | 14 项 |
-| `poweragent/calc.py` | Buck / Boost / LDO 参数计算与拓扑推荐规则 | 16 项 |
-| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，含四层自检 | 32 项 |
-| `poweragent/devices.py` | 本地器件表：精确器件名、料号、实测参数、引脚功能 | 6 项 |
-| `poweragent/circuits.py` | LDO / Buck / Boost 三类拓扑的连接模板 | 4 项 |
+| `poweragent/devparam.py` | 解析器件参数字符串，支持 `100nF` / `4.7uH` / `1.2A` 与电压范围 | 19 项 |
+| `poweragent/calc.py` | Buck / Boost / LDO 参数计算与拓扑推荐规则 | 23 项 |
+| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，含四层自检 | 45 项 |
+| `poweragent/devices.py` | 器件表、按值选型、主控额定校验（含三类拓扑模板的用例） | 52 项 |
+| `poweragent/circuits.py` | LDO / Buck / Boost 三类拓扑的连接模板 | 同上 |
+| `poweragent/llm.py` | 模型客户端：OpenAI 兼容协议、重试、密钥脱敏、`.env` 读取 | 24 项 |
+| `poweragent/nlu.py` | 需求解析：规则优先，模型兜底，字段本地校验 | 23 项 |
+| `poweragent/plan.py` | 需求→拓扑→电路编排，设计说明与「自造数字」检测 | 11 项 |
+| `poweragent/report.py` | Markdown 报告：数字来自代码，模型文字单列 | 7 项 |
+| `poweragent/cli.py` | 命令行（`calc` / `validate` / `gen` / `ask`） | 11 项 |
+| `poweragent/tests/test_sweep.py` | 工况扫描：336 组合只允许可读拒绝或成功自洽 | 4 项 |
+
+合计 **219 项**，全绿。
 
 **三类拓扑端到端跑通，DRC 全部 0 违例**
 
@@ -48,9 +56,10 @@ python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project 
 
 **未实现**
 
-- 模型接入（需 API key）：需求理解、设计报告的文字解释
 - 多方案权衡（成本 / 效率 / 体积三选）
 - 电气连通性推导（目前靠网络名隐式连通，未推导真实网表）
+- 多厂商实测：目前只实测了一条网关（阿里云百炼 MaaS + `deepseek-v4.1-flash`），
+  其余厂商的配置写在文档里但未逐一跑通
 
 **已知限制（如实声明，不掩饰）**
 
@@ -90,6 +99,47 @@ poweragent --help
 
 生成真实工程需要本机已安装嘉立创EDA 专业版及其 CLI（`lceda-pro`）；**参数计算与校验不需要客户端**。
 
+## 接入模型（可选）
+
+核心计算与生成**不依赖模型**；模型只做两件事：把模糊需求解析成字段、写一段设计说明。
+所有数字仍由 `calc` 计算，模型文字单独成节，并列出「不在计算结果中」的数字。
+
+配置写进 `.env.local`（已 `.gitignore`，不会入库）：
+
+```ini
+LLM_API_KEY=sk-...
+LLM_BASE_URL=https://<你的端点>/v1
+LLM_MODEL=<模型名>
+```
+
+也可用厂商预设的环境变量，由程序自动填充端点：
+
+| 厂商 | 环境变量 | 默认端点 / 模型 |
+|---|---|---|
+| DeepSeek | `DEEPSEEK_API_KEY` | `api.deepseek.com/v1` · `deepseek-chat` |
+| OpenAI | `OPENAI_API_KEY` | `api.openai.com/v1` · `gpt-4o-mini` |
+| Moonshot | `MOONSHOT_API_KEY` | `api.moonshot.cn/v1` · `moonshot-v1-8k` |
+| 智谱 | `ZHIPU_API_KEY` | `open.bigmodel.cn/api/paas/v4` · `glm-4-flash` |
+| 本地 Ollama | 无需密钥 | `localhost:11434/v1` · `qwen2.5:7b` |
+
+### 已实测的一条链路（2026-12-06）
+
+阿里云百炼 MaaS 网关 + `deepseek-v4.1-flash`，OpenAI Chat Completions 协议：
+
+- 端点必须是 `.../compatible-mode/v1`；写成 `.../compatible-mode` 会 404（实测）
+- 该模型是**推理型**：`reasoning_content` 的 token 也计入 `max_tokens`，
+  预算给小了正文只剩几个字。现在 `nlu` 给 1200、说明给 2000，并识别
+  `finish_reason=length` 直接报错，不把半句话当结果
+- 一次「解析 + 说明」约 1000 token，按国产模型定价不到 ¥0.01
+
+```bash
+# 不需要模型：规则解析
+python -m poweragent ask "输入12V 输出3.3V 2A" --no-llm
+
+# 需要模型：模糊需求 + 设计说明 + 报告
+python -m poweragent ask "帮我做个从两节锂电池升到5V、1安的电源" --explain --report plan.md
+```
+
 ## 四个可运行案例
 
 | # | 命令 | 预期结果 | 需要客户端 |
@@ -97,9 +147,11 @@ poweragent --help
 | 1 | `python -m poweragent calc --vin 12 --vout 3.3 --iout 2` | 判定为 `buck`，占空比 0.3235（含效率估算）/ 0.2750（理想）、电感 7.97 µH、饱和电流要求 ≥ 2.990 A、输出电容 4.55 µF、反馈分压 Rtop 31250 Ω | 否 |
 | 2 | `python -m poweragent validate --topology buck` | `器件：7 个，网络：6 个`，`反馈分压：上臂 31600 Ω / 下臂 10000 Ω → 实际 3.33 V（目标 3.30 V，误差 1.1%）`，`校验通过` | 否 |
 | 3 | `python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project Demo` | `引线：18 条`、`几何自检：通过`、`DRC：0 违例`，退出码 0；器件按计算结果选择（上臂 31.6k、下臂 10k、电感 10µH、输出电容 4.7µF） | 是 |
-| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 154 tests ... OK` | 否 |
+| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 219 tests ... OK` | 否 |
+| 5 | `python -m poweragent ask "输入12V 输出3.3V 2A" --no-llm` | 打印 `需求：输入 12V → 输出 3.3V / 2A（规则解析）`、拓扑 `buck`、`上臂 31600 Ω … 实际 3.33 V（误差 1.1%）`、电感 10µH、输出电容 4.7µF，退出码 0 | 否 |
+| 6 | `python -m poweragent ask "3.7-4.2V 升压到5V 1A" --explain --report plan.md` | 额外打印一段模型生成的设计说明，并写出 `plan.md`（含第 7 节与限制声明） | 需模型凭证 |
 
-案例 1、2、4 在没有装客户端的机器上也能跑完，用于核验计算逻辑与电路规格。
+案例 1、2、4、5 在没有装客户端的机器上也能跑完，用于核验计算逻辑、电路规格与需求解析。
 
 非法输入会明确报错而不是给出错误结果：
 
@@ -110,7 +162,7 @@ python -m poweragent calc --vin 12 --vout 3.3 --iout -1
 
 ## 三种拓扑的生成结果
 
-| 拓扑 | 主控 | 器件 | 网络 | 引线 | 三层自检 |
+| 拓扑 | 主控 | 器件 | 网络 | 引线 | 四层自检 |
 |---|---|---|---|---|---|
 | `ldo` | AMS1117-3.3 | 3 | 3 | 8 | 规格 ✓ / 几何 ✓ / DRC 0 |
 | `buck` | TPS54302 | 7 | 6 | 18 | 规格 ✓ / 几何 ✓ / DRC 0 |
@@ -140,13 +192,23 @@ python -m poweragent calc --vin 12 --vout 3.3 --iout -1
 ```
 poweragent/
 ├── poweragent/
-│   ├── devparam.py         # 器件参数解析
+│   ├── devparam.py         # 器件参数解析（含量程解析）
 │   ├── calc.py             # 电源参数计算与拓扑规则
-│   ├── builder.py          # 工程生成 + DRC 自检
-│   ├── tests/              # 154 项单元测试
+│   ├── devices.py          # 器件表、按值选型、额定校验
+│   ├── circuits.py         # LDO / Buck / Boost 连接模板
+│   ├── builder.py          # 工程生成 + 四层自检
+│   ├── llm.py              # 模型客户端（OpenAI 兼容）
+│   ├── nlu.py              # 需求解析（规则优先，模型兜底）
+│   ├── plan.py             # 编排与设计说明
+│   ├── report.py           # Markdown 报告
+│   ├── cli.py              # 命令行入口
+│   └── tests/              # 219 项单元测试
 ├── docs/
 │   ├── 立项方案.md
-│   └── 技术验证报告.md
+│   ├── 技术验证报告.md
+│   └── 示例报告.md
+├── .env.local              # 模型凭证（已 gitignore，不入库）
+├── LICENSE
 └── README.md
 ```
 

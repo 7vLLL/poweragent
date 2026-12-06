@@ -3,3 +3,6 @@ __pycache__/
 .session
 # 客户端符号缓存：同名可能是目录也可能是 SQLite 文件，去掉尾斜杠才能同时匹配
 0819f05c4eef4c71ace90d822a990e87
+# 本地模型凭证：绝不入库
+.env.local
+.env
