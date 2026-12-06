@@ -126,15 +126,25 @@ LLM_MODEL=<模型名>
 | 智谱 | `ZHIPU_API_KEY` | `open.bigmodel.cn/api/paas/v4` · `glm-4-flash` |
 | 本地 Ollama | 无需密钥 | `localhost:11434/v1` · `qwen2.5:7b` |
 
-### 已实测的一条链路（2026-12-06）
+### 已实测的厂商（2026-12-06，同一组两个样例）
 
-阿里云百炼 MaaS 网关 + `deepseek-v4.1-flash`，OpenAI Chat Completions 协议：
+三家均经阿里云百炼 MaaS 网关调用，OpenAI Chat Completions 协议：
+
+| 厂商 | 模型 | 结果 |
+|---|---|---|
+| DeepSeek | `deepseek-v4.1-flash` | 解析 + 说明通过 |
+| 阿里云通义千问 | `qwen4-35b-a3b` | 解析 + 说明通过 |
+| 月之暗面 | `kimi-k3.1-pro` | 解析 + 说明通过 |
+
+逐家复现命令与失败原因见 [`docs/模型验证记录.md`](docs/模型验证记录.md)。工程细节：
 
 - 端点必须是 `.../compatible-mode/v1`；写成 `.../compatible-mode` 会 404（实测）
 - 该模型是**推理型**：`reasoning_content` 的 token 也计入 `max_tokens`，
   预算给小了正文只剩几个字。现在 `nlu` 给 1200、说明给 2000，并识别
   `finish_reason=length` 直接报错，不把半句话当结果
-- 一次「解析 + 说明」约 1000 token，按国产模型定价不到 ¥0.01
+- 一次「解析 + 说明」约 1000~1500 token，按国产模型定价不到 ¥0.02
+- 默认超时 90 秒（推理型模型思考数十秒，30 秒会误杀）；`LLM_TIMEOUT` 可调
+- 个别模型不接受 `temperature`（实测 kimi-k3），客户端会自动去掉该参数重试一次
 
 ### 额度控制（额度有限，做了四道闸）
 

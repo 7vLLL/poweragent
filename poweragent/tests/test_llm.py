@@ -231,6 +231,51 @@ class TestCacheAndBudget(ServerCase):
         self.assertEqual(r.text, "ok")
 
 
+class TestParamFallback(ServerCase):
+    """厂商参数不兼容时的降级：不能因为一家不支持 temperature 就整家不可用。"""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("LLM_NO_CACHE", None)
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = os.path.join(self.tmp.name, "c.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        os.environ["LLM_NO_CACHE"] = "1"
+        super().tearDown()
+
+    def test_temperature_rejected_then_retried_without_it(self):
+        _Handler.queue = [
+            (400, {"error": {"message": "Parameter 'temperature'=0.2 is not supported"}}),
+            (200, self.completion("ok")),
+        ]
+        r = chat(self.cfg(), [{"role": "user", "content": "hi"}],
+                 temperature=0.2, cache_path=self.cache)
+        self.assertEqual(r.text, "ok")
+        self.assertEqual(len(_Handler.seen), 2)
+        self.assertNotIn("temperature", _Handler.seen[1]["body"],
+                         "第二次请求应去掉 temperature")
+
+    def test_other_400_not_retried(self):
+        _Handler.queue = [(400, {"error": {"message": "bad model"}})]
+        with self.assertRaises(LLMError):
+            chat(self.cfg(), [{"role": "user", "content": "hi"}], cache_path=self.cache)
+        self.assertEqual(len(_Handler.seen), 1)
+
+    def test_truncated_result_not_cached(self):
+        """半截文本若进缓存，下次会直接命中，等于永久固化错误答案。"""
+        _Handler.queue = [(200, self.completion("半句话", finish="length", reasoning=900)),
+                          (200, self.completion("完整回答", finish="stop"))]
+        a = chat(self.cfg(), [{"role": "user", "content": "hi"}], cache_path=self.cache)
+        b = chat(self.cfg(), [{"role": "user", "content": "hi"}], cache_path=self.cache)
+        self.assertEqual(a.finish_reason, "length")
+        self.assertFalse(b.from_cache)
+        self.assertEqual(b.text, "完整回答")
+        self.assertEqual(len(_Handler.seen), 2)
+
+
 class TestEnvConfig(unittest.TestCase):
     def setUp(self):
         # 置为已加载，避免读到工作目录里真实的 .env.local（会让用例随环境变化）
@@ -267,6 +312,18 @@ class TestEnvConfig(unittest.TestCase):
         self.assertIn("DEEPSEEK_API_KEY", str(ctx.exception))
         self.assertIn(".env.local", str(ctx.exception))
 
+    def test_default_timeout_allows_slow_reasoning_models(self):
+        """推理型模型可能思考数十秒；30 秒默认值会把它误判为失败。"""
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-x"}, clear=False):
+            cfg = from_env("deepseek")
+        self.assertGreaterEqual(cfg.timeout, 60)
+
+    def test_timeout_can_be_overridden(self):
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-x",
+                                          "LLM_TIMEOUT": "150"}, clear=False):
+            cfg = from_env("deepseek")
+        self.assertEqual(cfg.timeout, 150)
+
     def test_generic_provider(self):
         with mock.patch.dict(os.environ, {"LLM_API_KEY": "k", "LLM_BASE_URL": "http://x/v1",
                                           "LLM_MODEL": "m"}, clear=False):
@@ -283,7 +340,7 @@ class TestDotenv(unittest.TestCase):
     def setUp(self):
         llm._DOTENV = {}
         llm._DOTENV_LOADED = False
-        for name in ("DEEPSEEK_API_KEY", "LLM_API_KEY", "LLM_BASE_URL"):
+        for name in ("DEEPSEEK_API_KEY", "LLM_API_KEY", "LLM_BASE_URL", "LLM_TIMEOUT"):
             os.environ.pop(name, None)
 
     def tearDown(self):

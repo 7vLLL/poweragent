@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from .builder import Spec
 from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
 from .circuits import BUCK_VREF, BOOST_VREF, boost_5v, buck_adj, ldo_3v3
-from .llm import Budget, LLMConfig, LLMError, chat
+from .llm import Budget, LLMConfig, LLMError, LLMTruncated, chat
 from .nlu import Requirement
 
 BUILDERS = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
@@ -125,16 +125,26 @@ def explain_design(plan: Plan, config: LLMConfig,
             "输出电容(µF)": round(d.cout * 1e6, 3) if d.cout else 0,
         }
     facts["允许引用的数字来源"] = "上列字段即为全部可用数字；需求值与选用值不可混用"
-    result = chat(config, [
+    messages = [
         {"role": "system", "content": _EXPLAIN_SYSTEM},
         {"role": "user", "content": "事实如下（JSON）：\n" + json.dumps(
             facts, ensure_ascii=False, indent=2)},
-    ], temperature=0.2, max_tokens=2000,   # 推理模型的 reasoning token 也计入预算
-        budget=budget)
-    if result.finish_reason == "length":
+    ]
+    # 推理型模型的 reasoning token 也计入 max_tokens，且各家差异很大（实测 GLM 单是
+    # 推理就吃掉 2000）。这里按 3000 → 6000 递增重试，只在实际截断时才多花一次钱。
+    result = None
+    for limit in (3000, 6000):
+        try:
+            result = chat(config, messages, temperature=0.2, max_tokens=limit, budget=budget)
+        except LLMTruncated:
+            result = None            # 预算被推理吃光，换更大预算再试
+            continue
+        if result.finish_reason != "length":
+            break
+    if result is None or result.finish_reason == "length":
         raise ValueError(
-            f"说明文字被截断（推理占用 {result.reasoning_tokens} token，"
-            f"正文仅 {len(result.text)} 字），不是完整说明，不予采用")
+            "说明文字连续两次被截断（推理把 3000 与 6000 token 预算都用尽了），"
+            "该模型在可接受预算内不适合写说明，建议换非推理模型")
     text = result.text.strip()
     return text, suspicious_numbers(text, facts)
 

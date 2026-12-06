@@ -120,12 +120,21 @@ class LLMError(RuntimeError):
     """模型调用失败的统一异常。消息面向用户，可直接打印。"""
 
 
+class LLMTruncated(LLMError):
+    """输出被 token 预算截断。
+
+    单列一类，是为了让调用方能「加预算重试」而不是把整个请求判死：
+    推理型模型可能把 max_tokens 全用在 reasoning 上，正文为空，
+    但这不代表模型不可用，只代表预算不够。
+    """
+
+
 @dataclass(frozen=True)
 class LLMConfig:
     base_url: str
     model: str
     api_key: str = ""
-    timeout: float = 30.0
+    timeout: float = 90.0     # 推理型模型可能思考数十秒，30 秒会误杀
     max_retries: int = 1
     provider: str = "generic"
 
@@ -222,6 +231,14 @@ class ChatResult:
         return self.prompt_tokens + self.completion_tokens
 
 
+def _timeout() -> float:
+    try:
+        val = float(os.environ.get("LLM_TIMEOUT", "90"))
+        return val if val > 0 else 90.0
+    except ValueError:
+        return 90.0
+
+
 def from_env(provider: str = "auto", model: str | None = None) -> LLMConfig:
     """按环境变量构造配置。
 
@@ -241,13 +258,13 @@ def from_env(provider: str = "auto", model: str | None = None) -> LLMConfig:
             raise LLMError(f"厂商 {provider} 需要环境变量 {env_name}。{hint}")
         return LLMConfig(base_url=_getenv("LLM_BASE_URL") or base,
                          model=model or _getenv("LLM_MODEL") or default_model,
-                         api_key=key, provider=provider)
+                         api_key=key, provider=provider, timeout=_timeout())
 
     for name, (env_name, base, default_model) in PROVIDERS.items():
         if env_name and _getenv(env_name):
             return LLMConfig(base_url=_getenv("LLM_BASE_URL") or base,
                              model=model or _getenv("LLM_MODEL") or default_model,
-                             api_key=_getenv(env_name), provider=name)
+                             api_key=_getenv(env_name), provider=name, timeout=_timeout())
     if _getenv("LLM_API_KEY") and _getenv("LLM_BASE_URL"):
         return _generic_from_env(model)
     raise LLMError(_ENV_SETUP_HELP)
@@ -259,7 +276,7 @@ def _generic_from_env(model: str | None) -> LLMConfig:
     if not base:
         raise LLMError(_ENV_SETUP_HELP)
     return LLMConfig(base_url=base, model=model or _getenv("LLM_MODEL") or "",
-                     api_key=key, provider="generic")
+                     api_key=key, provider="generic", timeout=_timeout())
 
 
 def _redact(text: str, key: str) -> str:
@@ -298,7 +315,7 @@ def _save_cache(path: str, data: dict) -> None:
 
 
 def chat(config: LLMConfig, messages: list[dict[str, str]],
-         temperature: float = 0.0, max_tokens: int = 800,
+         temperature: float | None = 0.0, max_tokens: int = 800,
          budget: Budget | None = None,
          cache_path: str = CACHE_PATH) -> ChatResult:
     """调用对话补全接口，返回文本与 token 用量。
@@ -321,9 +338,11 @@ def chat(config: LLMConfig, messages: list[dict[str, str]],
                           finish_reason=str(item.get("finish", "stop")),
                           from_cache=True)
 
-    body = json.dumps({"model": config.model, "messages": messages,
-                       "temperature": temperature, "max_tokens": max_tokens,
-                       "stream": False}).encode("utf-8")
+    payload: dict = {"model": config.model, "messages": messages,
+                     "max_tokens": max_tokens, "stream": False}
+    if temperature is not None:
+        payload["temperature"] = temperature
+    dropped_temperature = False
     headers = {"Content-Type": "application/json",
                "Accept": "application/json",
                "User-Agent": "poweragent/0.1"}
@@ -332,6 +351,7 @@ def chat(config: LLMConfig, messages: list[dict[str, str]],
 
     last_error = ""
     for attempt in range(1, config.max_retries + 2):
+        body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(config.endpoint(), data=body, headers=headers,
                                      method="POST")
         try:
@@ -340,11 +360,22 @@ def chat(config: LLMConfig, messages: list[dict[str, str]],
             result = _parse_response(raw, attempt)
             if budget is not None:
                 budget.record(result.prompt_tokens, result.completion_tokens)
-            cache[key] = {"text": result.text, "finish": result.finish_reason}
-            _save_cache(cache_path, cache)
+            # 只缓存完整结果：把 finish_reason=length 的半截文本存进去，
+            # 下次会直接命中，等于永久固化了错误答案
+            if result.finish_reason != "length":
+                cache[key] = {"text": result.text, "finish": result.finish_reason}
+                _save_cache(cache_path, cache)
             return result
         except urllib.error.HTTPError as exc:
             detail = _read_error_body(exc)
+            # 个别模型（实测 kimi-k3）不接受 temperature，报 400 invalid_parameter。
+            # 这不是请求逻辑错误，去掉该参数即可；只降级一次，避免掩盖真问题。
+            if (exc.code == 400 and "temperature" in payload
+                    and "temperature" in detail.lower() and not dropped_temperature):
+                payload.pop("temperature", None)
+                dropped_temperature = True
+                last_error = f"HTTP 400：{detail}"
+                continue
             last_error = _redact(f"HTTP {exc.code}：{detail}", config.api_key)
             retryable = exc.code == 429 or 500 <= exc.code < 600
             if not retryable or attempt > config.max_retries:
@@ -401,7 +432,7 @@ def _parse_response(raw: str, attempt: int) -> ChatResult:
     reasoning = int(details.get("reasoning_tokens") or 0)
     if not isinstance(content, str) or not content.strip():
         if message.get("reasoning_content"):
-            raise LLMError(
+            raise LLMTruncated(
                 "模型把 token 预算全部用于推理，未产出正文；请调大 max_tokens"
                 f"（本次推理已用 {reasoning} token，finish_reason={finish or '未知'}）")
         raise LLMError("模型返回了空内容")

@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from poweragent.llm import ChatResult, LLMConfig  # noqa: E402
+from poweragent.llm import ChatResult, LLMConfig, LLMTruncated  # noqa: E402
 from poweragent.nlu import Requirement  # noqa: E402
 from poweragent.plan import explain_design, make_plan, suspicious_numbers  # noqa: E402
 
@@ -80,6 +80,35 @@ class TestExplain(unittest.TestCase):
             _, stray = explain_design(p, LLMConfig(base_url="http://x/v1", model="m"))
         self.assertIn("99", stray)
         self.assertIn("42", stray)
+
+    def test_retries_with_doubled_budget_when_truncated(self):
+        """推理型模型预算不够时按 3000→6000 重试，只在实际截断时多花一次。"""
+        p = self._plan()
+        first = ChatResult(text="半句", finish_reason="length", reasoning_tokens=2900)
+        second = ChatResult(text="完整的一段说明" * 10, finish_reason="stop")
+        with mock.patch("poweragent.plan.chat", side_effect=[first, second]) as fake:
+            text, _ = explain_design(p, LLMConfig(base_url="http://x/v1", model="m"))
+        self.assertTrue(text.startswith("完整"))
+        limits = [c.kwargs["max_tokens"] for c in fake.call_args_list]
+        self.assertEqual(limits, [3000, 6000])
+
+    def test_retries_when_budget_eaten_by_reasoning(self):
+        """正文为空且推理耗尽预算时，应换个更大的预算重试，而不是直接判死。"""
+        p = self._plan()
+        ok = ChatResult(text="完整的说明" * 12, finish_reason="stop")
+        with mock.patch("poweragent.plan.chat",
+                        side_effect=[LLMTruncated("推理吃光预算"), ok]) as fake:
+            text, _ = explain_design(p, LLMConfig(base_url="http://x/v1", model="m"))
+        self.assertTrue(text.startswith("完整"))
+        self.assertEqual([c.kwargs["max_tokens"] for c in fake.call_args_list], [3000, 6000])
+
+    def test_gives_up_after_two_truncations(self):
+        p = self._plan()
+        bad = ChatResult(text="半句", finish_reason="length", reasoning_tokens=5900)
+        with mock.patch("poweragent.plan.chat", return_value=bad):
+            with self.assertRaises(ValueError) as ctx:
+                explain_design(p, LLMConfig(base_url="http://x/v1", model="m"))
+        self.assertIn("连续两次", str(ctx.exception))
 
     def test_truncated_explanation_rejected(self):
         """截断的文字不能当设计说明：必须报错，而不是把半句话写进报告。"""
