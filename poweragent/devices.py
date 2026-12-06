@@ -75,6 +75,33 @@ DEVICES: dict[str, DeviceEntry] = {
         params="容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
         pins={"1": 1, "2": 2},   # 实测 pinName 就是 "1"/"2"
     ),
+    # 10µF 电容：库内存在，取不到参数（无法校验 ESR）
+    "cap_10u": DeviceEntry(
+        key="cap_10u",
+        device="CL21A106KPFNNNE",
+        role="cap",
+        lcsc=None,
+        params=None,
+        pins={"1": 1, "2": 2},
+    ),
+    # 4.7µF 电容：库内存在，取不到参数
+    "cap_4u7": DeviceEntry(
+        key="cap_4u7",
+        device="CL21A475KPFNNNE",
+        role="cap",
+        lcsc=None,
+        params=None,
+        pins={"1": 1, "2": 2},
+    ),
+    # 10µH 电感：库内存在，取不到参数（无法校验饱和电流）
+    "ind_10u": DeviceEntry(
+        key="ind_10u",
+        device="SWPA6045S100MT",
+        role="ind",
+        lcsc=None,
+        params=None,
+        pins={"1": 1, "2": 2},
+    ),
     # 电感：库内存在，但取不到电气参数（无法校验饱和电流，如实标注）
     "ind_4u7": DeviceEntry(
         key="ind_4u7",

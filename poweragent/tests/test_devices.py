@@ -78,7 +78,8 @@ class TestCircuits(unittest.TestCase):
 
     def test_boost_spec(self):
         s = boost_5v()
-        self.assertEqual(len(s.parts), 7)
+        # 输出电容需 14.8µF，用两颗 10µF 并联，故器件数为 8
+        self.assertEqual(len(s.parts), 8)
         self.assertEqual(len(s.nets), 5)
         self.assertEqual(s.validate(), [])
         self.assertEqual(s.allow_float, ["U1.NC"])
