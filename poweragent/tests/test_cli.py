@@ -8,6 +8,8 @@ from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from unittest import mock  # noqa: E402
+
 from poweragent.cli import main  # noqa: E402
 
 
@@ -23,8 +25,11 @@ class TestCalcCommand(unittest.TestCase):
         code, out = run_cli(["calc", "--vin", "12", "--vout", "3.3", "--iout", "2"])
         self.assertEqual(code, 0)
         self.assertIn("buck", out)
-        self.assertIn("9.38 µH", out.replace("9.38", "9.38"))
+        self.assertIn("7.97 µH", out)
         self.assertIn("2.990 A", out)
+        self.assertIn("0.2750（理想）", out)
+        # 两种占空比口径都要给，避免读者拿含效率的 D 去反算电感
+        self.assertIn("0.3235（含效率估算）", out)
 
     def test_ldo_case(self):
         code, out = run_cli(["calc", "--vin", "3.6", "--vout", "3.3", "--iout", "0.1"])
@@ -52,6 +57,19 @@ class TestValidateCommand(unittest.TestCase):
         _, out = run_cli(["validate", "--topology", "buck"])
         self.assertIn("器件：7 个", out)
         self.assertIn("网络：6 个", out)
+        # 必须显示「实际输出电压」，否则无法核验分压电阻选得对不对
+        self.assertIn("实际 3.33 V", out)
+        self.assertIn("目标 3.30 V", out)
+
+    def test_unsupported_vout_returns_2(self):
+        code, _ = run_cli(["validate", "--topology", "ldo", "--vout", "5"])
+        self.assertEqual(code, 2)
+
+    def test_out_of_table_current_returns_2(self):
+        """器件表凑不出所需电感时必须报错退出，不能静默降级。"""
+        code, _ = run_cli(["validate", "--topology", "buck", "--vin", "12",
+                           "--vout", "2.4", "--iout", "1"])
+        self.assertEqual(code, 2)
 
 
 class TestParser(unittest.TestCase):
@@ -62,6 +80,17 @@ class TestParser(unittest.TestCase):
     def test_unknown_topology_rejected(self):
         with self.assertRaises(SystemExit):
             main(["validate", "--topology", "flyback"])
+
+
+class TestDuplicateProject(unittest.TestCase):
+    def test_existing_project_name_exits_2_without_running(self):
+        """同名工程预检失败时直接退出 2，不启动客户端、不产生级联误报。"""
+        # project_exists 在 _print_gen 内部从 builder 导入，因此补丁打在 builder 上
+        with mock.patch("poweragent.builder.project_exists", return_value="/tmp/Demo"):
+            code, out = run_cli(["gen", "--topology", "buck", "--project", "Demo"])
+        self.assertEqual(code, 2)
+        self.assertIn("已存在", out)
+        self.assertIn("请换一个 --project", out)
 
 
 if __name__ == "__main__":

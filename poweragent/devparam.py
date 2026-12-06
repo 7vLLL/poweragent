@@ -92,3 +92,25 @@ def get_quantity(params: dict[str, str], *keys: str) -> Optional[tuple[float, st
     if not raw or raw in ("-", "—", "无"):
         return None
     return parse_quantity(raw)
+
+
+def parse_range(text: str) -> Optional[tuple[float, float]]:
+    """把 `4.5V~28V` 解析成 (4.5, 28)；单值 `15V` 视为 (15, 15)。
+
+    占位符 `-` / `—` 返回 None（实测 MT3608 的输出电流就是 `-`，即未给出）。
+    电压范围不能直接交给 `parse_quantity`：`~` 不是合法单位字符，整串会解析失败。
+    """
+    if not text or text.strip() in ("-", "—", "无"):
+        return None
+    body = text.strip()
+    parts = [p for p in re.split(r"[~～]", body) if p.strip()]
+    if len(parts) == 2:
+        lo = parse_quantity(parts[0])
+        hi = parse_quantity(parts[1])
+        if lo and hi:
+            return (min(lo[0], hi[0]), max(lo[0], hi[0]))
+        return None
+    if len(parts) == 1:
+        q = parse_quantity(parts[0])
+        return (q[0], q[0]) if q else None
+    return None

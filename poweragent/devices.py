@@ -13,8 +13,11 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Optional
+
+from .devparam import get_param, parse_description, parse_quantity, parse_range
 
 
 @dataclass(frozen=True)
@@ -191,49 +194,55 @@ def nearest(role: str, target: float, at_least: bool = False) -> DeviceEntry:
     用对数距离而非线性差：阻值/容值跨越多个数量级，线性距离会系统性偏向大值。
     例：目标 33k，候选 10k 与 100k，线性距离分别是 23k 与 67k（选 10k），
     对数距离才是合理的“相对偏差”。
+
+    at_least=True 时只取不小于目标的档位；**没有更大档位就报错，不降级**。
+    早期版本在这里返回最大档位，于是目标 1000µF 会被静默选成 10µF——
+    容值差两个数量级却不报错，与「宁可拒绝也不给错电路」的原则冲突。
     """
-    if target <= 0:
-        raise ValueError(f"目标值必须为正，收到 {target}")
+    if isinstance(target, bool) or not isinstance(target, (int, float)):
+        raise ValueError(f"目标值必须是数值，收到 {target!r}")
+    if not math.isfinite(target) or target <= 0:
+        raise ValueError(f"目标值必须为有限正数，收到 {target!r}")
     cands = [d for d in DEVICES.values() if d.role == role and d.value]
     if not cands:
         raise KeyError(f"器件表里没有带标称值的 {role} 器件")
-    import math
+
     if at_least:
         # 电感和电容取“不小于”目标值：感值/容值偏小会让纹波超标，
         # 偏大只是体积与成本代价，工程上后者可接受。
         bigger = [d for d in cands if d.value >= target]
-        if bigger:
-            return min(bigger, key=lambda d: d.value)
-        return max(cands, key=lambda d: d.value)
+        if not bigger:
+            avail = sorted(d.value for d in cands)
+            raise ValueError(
+                f"器件表中 {role} 没有不小于 {target:.6g} 的档位，现有 {avail}")
+        return min(bigger, key=lambda d: d.value)
     return min(cands, key=lambda d: abs(math.log(d.value / target)))
-
-
-def nearest_multi(role: str, target: float, max_count: int = 4) -> list[DeviceEntry]:
-    """用同一种器件并联/串联凑出接近 target 的组合。
-
-    返回列表，长度为实际需要的颗数。用于两种情况：
-    1. 单颗容值不足以达到目标（如输出电容需 14.8µF，单颗 10µF）；
-    2. 阻值档次不够（如只有 10k，需要 31.25k 时用 3 颗串联得 30k）。
-    并联按值相加（电容），串联按值相加（电阻，同为串联语义），故统一按倍数累加。
-    """
-    one = nearest(role, target)
-    n = max(1, min(max_count, int(round(target / one.value))))
-    return [one] * n
 
 
 def pick_divider(vout: float, vref: float, r_bottom: float = 10_000.0,
                  max_series: int = 3, max_error: float = 0.05):
     """挑反馈分压的上臂电阻，返回 (器件, 颗数, 实际阻值, 实际 Vout, 相对误差)。
 
-    只允许同值电阻串联（最多 max_series 颗），避免组合爆炸；
+    只允许**同值电阻串联**（最多 max_series 颗），避免组合爆炸；
     误差超过 max_error 直接抛错——宁可拒绝生成，也不给一个输出电压偏一截的电路。
+
+    注意「串联」是调用方的责任：本函数返回颗数，电路模板必须把它们首尾串起来
+    （VOUT→R1→中点→R2→FB）。早期模板把多颗电阻都接在 VOUT 与 FB 之间，
+    等于并联，实际阻值只有 1/n，3.3V 目标会输出 1.6V 类错误由此而来。
 
     例：目标 3.3V、Vref 0.8V、下臂 10k → 上臂需 31.25k → 选 31.6k，误差 1.1%。
     """
-    need_vout = 0.0
+    for name, val in (("目标输出电压", vout), ("反馈基准", vref), ("下臂电阻", r_bottom)):
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+            raise ValueError(f"{name} 必须为有限正数，收到 {val!r}")
+    if vout <= vref:
+        raise ValueError(f"目标电压 {vout}V 必须高于基准 {vref}V，否则上臂电阻为负")
+    if max_series < 1:
+        raise ValueError(f"最多串联颗数必须 ≥ 1，收到 {max_series}")
+    if not 0 < max_error < 0.5:
+        raise ValueError(f"误差上限应在 (0, 0.5) 区间，收到 {max_error!r}")
+
     target = r_bottom * (vout / vref - 1)
-    if target <= 0:
-        raise ValueError(f"目标电压 {vout}V 必须高于基准 {vref}V")
 
     best = None
     for n in range(1, max_series + 1):
@@ -251,3 +260,46 @@ def pick_divider(vout: float, vref: float, r_bottom: float = 10_000.0,
             f"现有阻值 {cands} 组合后最小误差仍为 {best[4]*100:.1f}%"
             if best else f"器件表无法满足 {vout}V 反馈分压")
     return best
+
+
+def check_ratings(entry: DeviceEntry, vin: float, iout: float) -> list[str]:
+    """用器件表里的实测参数校验主控芯片的额定值。
+
+    这些参数（如 `输入电压:4.5V~28V;输出电流(最大值):3A`）一直躺在器件表里，
+    但此前从未参与校验——结果是 30V 输入或 4A 输出也能「生成成功、DRC 0 违例」，
+    而实物是超规格工作。**超规格比缺少功能更危险**，因为报告看不出问题。
+
+    返回问题列表，空表示在额定范围内。参数缺失时不做判断（不臆造额定值）。
+    """
+    problems: list[str] = []
+    params = parse_description(entry.params or "")
+    if not params:
+        return problems
+
+    vin_text = get_param(params, "输入电压")
+    rng = parse_range(vin_text) if vin_text else None
+    if rng is not None:
+        lo, hi = rng
+        if not lo <= vin <= hi:
+            problems.append(f"{entry.device} 输入电压额定 {vin_text}，实际输入 {vin:g}V 超范围")
+    else:
+        # 「工作电压」有两种写法：区间（MT3608: 2.5V~24V）与单值上限（AMS1117: 15V）。
+        # 单值不能当成精确值来比对，否则 3.6V 输入会被判为「不等于 15V」而报错。
+        work_text = get_param(params, "工作电压")
+        if work_text:
+            if "~" in work_text or "～" in work_text:
+                wrng = parse_range(work_text)
+                if wrng and not wrng[0] <= vin <= wrng[1]:
+                    problems.append(
+                        f"{entry.device} 工作电压额定 {work_text}，实际输入 {vin:g}V 超范围")
+            else:
+                q = parse_quantity(work_text)
+                if q and vin > q[0]:
+                    problems.append(f"{entry.device} 工作电压上限 {work_text}，实际输入 {vin:g}V 超标")
+
+    imax_text = get_param(params, "输出电流(最大值)", "输出电流")
+    qi = parse_quantity(imax_text) if imax_text else None
+    if qi and iout > qi[0]:
+        problems.append(f"{entry.device} 输出电流额定 {imax_text}，实际 {iout:g}A 超标")
+
+    return problems

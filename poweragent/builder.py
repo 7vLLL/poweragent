@@ -27,10 +27,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Optional
+
+
+# 项目名会成为客户端侧的目录名，限定 ASCII 以免中文在 shell / 路径环节出编码问题。
+# 注意 `str.isalnum()` 对中文返回 True，不能用它做这个判断。
+_PROJECT_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 @dataclass
@@ -56,24 +62,29 @@ class Spec:
     stub: float = 15.0      # 每个引脚引线长度（单位 10mil），不能太长以免撞到相邻引脚
     drc: bool = True        # 生成后跑一次原理图 DRC
     allow_float: list[str] = field(default_factory=list)  # 设计上就该悬空的引脚，如 NC
+    facts: Any = None       # 由 circuits 填入的设计事实，仅用于报告
 
     def validate(self) -> list[str]:
         """生成前自检，返回问题列表。空列表表示可生成。"""
         problems: list[str] = []
         if not self.project or not self.project.strip():
             problems.append("项目名不能为空")
-        elif not all(ch.isalnum() or ch in "_-" for ch in self.project):
-            problems.append(f"项目名只允许字母、数字、下划线、连字符：{self.project!r}")
+        elif not _PROJECT_NAME_RE.fullmatch(self.project):
+            problems.append(f"项目名只允许 ASCII 字母、数字、下划线、连字符：{self.project!r}")
         if not self.parts:
             problems.append("没有任何器件")
         if not self.nets:
             problems.append("没有任何网络")
+        if not isinstance(self.stub, (int, float)) or not 0 < self.stub <= 50:
+            problems.append(f"引线长度应在 (0, 50] 区间，收到 {self.stub!r}")
         des_set = {p.des for p in self.parts}
         if len(des_set) != len(self.parts):
             problems.append("位号重复")
         for p in self.parts:
             if not p.des or not p.device:
                 problems.append(f"器件信息不完整：{p}")
+            if not all(isinstance(v, (int, float)) for v in (p.x, p.y)):
+                problems.append(f"器件 {p.des} 坐标不是数值：({p.x!r}, {p.y!r})")
         # 器件过近时引线（长 stub）可能重叠；重叠的引线会被客户端合并进同一图元，
         # 多个网络名挤在一起就是电气短路。这里只拦明显错误，精确碰撞留给生成后自检。
         parts = list(self.parts)
@@ -112,6 +123,13 @@ const r = { steps: [], pins: {}, errors: [] };
 const wait = (ms) => new Promise(s => setTimeout(s, ms));
 
 const proj = await eda.dmt_Project.createProject(SPEC.project, SPEC.project.toLowerCase());
+// 实测：同名工程已存在时 createProject 不抛错、直接返回空，随后 openProject 失败、
+// 页面列表为空、全部器件放不上去——最终报一堆误导性的「引脚找不到」。
+// 这里先判空并给出真正原因，避免下游连锁误报。
+if (!proj) {
+  return { steps: [], pins: {}, errors: [], collisions: [], saved: false, fatal: 'duplicate',
+           hint: '工程创建失败：同名工程已存在或客户端拒绝创建（project=' + SPEC.project + '）' };
+}
 await wait(900);
 await eda.dmt_Project.openProject(proj);
 await wait(2600);
@@ -119,6 +137,11 @@ const board = await eda.dmt_Board.createBoard();
 const sch = await eda.dmt_Schematic.createSchematic(board);
 await wait(1600);
 const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+if (!pages || !pages.length) {
+  // 没有原理图页时后续 openDocument 会抛错，整个脚本失败且只报一句空话，
+  // 这里直接返回结构化错误，方便上层给出可读原因
+  return { steps: [], pins: {}, errors: ['工程创建后没有原理图页'], collisions: [], saved: false };
+}
 await eda.dmt_EditorControl.openDocument(pages[0].uuid);
 await wait(1400);
 
@@ -129,7 +152,12 @@ for (const p of SPEC.parts) {
     if (!hits || !hits.length) { r.errors.push('器件未找到: ' + p.device); continue; }
     const hit = hits.find(x => x.name === p.device) || hits[0];
     const c = await eda.sch_PrimitiveComponent.create(hit, p.x, p.y, undefined, p.rot, false, true, true);
-    if (p.des) { try { await eda.sch_PrimitiveComponent.modify(c.primitiveId, { designator: p.des }); } catch(e) {} }
+    if (p.des) {
+      // 位号设置失败不能吞掉：后续 DRC 按真实位号报告，脚本按期望位号索引，
+      // 两者不一致时悬空白名单会失效，必须让上层看到
+      try { await eda.sch_PrimitiveComponent.modify(c.primitiveId, { designator: p.des }); }
+      catch (e) { r.errors.push('位号设置失败 ' + p.des + ': ' + e); }
+    }
     const pinList = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.primitiveId);
     for (const pin of (pinList || [])) {
       const rec = { x: pin.x, y: pin.y, rot: pin.rotation, name: pin.pinName, num: String(pin.pinNumber) };
@@ -164,6 +192,12 @@ for (const n of SPEC.nets) {
     const list = Array.isArray(raw) ? raw : [raw];
     for (const p of list) {
       try {
+        // 实测本器件库的引脚朝向只有 0（朝右）与 180（朝左）。遇到其它朝向时，
+        // 水平引出会穿进器件本体或压到相邻引脚，此时明确报错而不是画一条几何错误的线。
+        if (p.rot !== 0 && p.rot !== 180) {
+          r.errors.push('引脚朝向 ' + p.rot + ' 未支持（目前仅支持 0/180 水平引出）: ' + k);
+          continue;
+        }
         // 引脚朝向决定引线方向：rot 180 表示引脚在器件左侧，必须向左引出，
         // 否则引线会穿进器件本体
         const dir = (p.rot === 180) ? -1 : 1;
@@ -203,6 +237,20 @@ for (const g of segs) {
   const hit = pinPts[key(g.x2, g.y2)];
   if (hit && hit.split('.')[0] !== g.pin.split('.')[0]) {
     coll.push('引线终点落在其它器件引脚 ' + hit + '（网络 ' + g.net + '）');
+  }
+}
+// 共线重叠：两条水平引线若在同一条 y 上且区间相交，客户端会把它们并入同一图元。
+// 不同网络一旦并入就是短路；只查端点相等发现不了这种「线段交叠」。
+for (let i = 0; i < segs.length; i++) {
+  for (let j = i + 1; j < segs.length; j++) {
+    const a = segs[i], b = segs[j];
+    if (a.net === b.net) continue;                    // 同网络重叠无害
+    if (a.y1 !== b.y1 || a.y2 !== b.y2) continue;      // 不在同一水平线
+    const amin = Math.min(a.x1, a.x2), amax = Math.max(a.x1, a.x2);
+    const bmin = Math.min(b.x1, b.x2), bmax = Math.max(b.x1, b.x2);
+    if (amin <= bmax && bmin <= amax) {
+      coll.push('引线重叠：' + a.net + ' 与 ' + b.net + ' 在 y=' + a.y1 + ' 相交');
+    }
   }
 }
 r.collisions = coll;
@@ -251,7 +299,7 @@ def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, A
             f'| grep -v node_bindings '
             f'| python -c "import sys,json;print(json.loads(sys.stdin.read())[\'value\'][\'sessionId\'])" ) '
             f'&& {shquote(lceda)} invoke --session "$S" --ext-uuid eda --code "$(cat {shquote(js_path)})" '
-            f'2>&1 | grep -v node_bindings | head -c 20000'
+            f'2>&1 | grep -v node_bindings | head -c 200000'
         )
         try:
             out = subprocess.run(["bash", "-lc", cmd], capture_output=True,
@@ -268,13 +316,61 @@ def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, A
         raw = (out.stdout or "").strip()
         if not raw:
             return {"ok": False, "stage": "run", "stderr": (out.stderr or "")[-800:]}
-        try:
-            parsed = json.loads(raw.splitlines()[-1])
-        except json.JSONDecodeError:
+        if "SESSION_NOT_FOUND" in raw or "session not found" in raw.lower():
+            return {"ok": False, "stage": "session",
+                    "hint": "客户端会话已失效（headless 会话存活仅几十秒，不能跨命令）；请重试一次"}
+        if len(raw) >= 200000:
+            return {"ok": False, "stage": "truncated",
+                    "hint": "输出超过 200KB 被截断，无法解析；请检查是否放置了过多器件"}
+        parsed = extract_json(raw)
+        if parsed is None:
             return {"ok": False, "stage": "parse", "raw": raw[-800:]}
         return parsed
     finally:
         os.unlink(js_path)
+
+
+def extract_json(raw: str) -> Optional[dict]:
+    """从命令输出里取出结果对象。
+
+    不能只解析最后一行：CLI 可能把 JSON 格式化输出成多行（实测遇到过多行输出，
+    那时 `raw.splitlines()[-1]` 会取到 `}` 而解析失败）。这里从第一个 `{` 起
+    逐个尝试解码，取第一个能完整解析的对象。
+    """
+    decoder = json.JSONDecoder()
+    found: list[dict] = []
+    idx = raw.find("{")
+    while idx != -1 and len(found) < 5:
+        try:
+            obj, _ = decoder.raw_decode(raw[idx:])
+        except json.JSONDecodeError:
+            idx = raw.find("{", idx + 1)
+            continue
+        if isinstance(obj, dict):
+            found.append(obj)
+        idx = raw.find("{", idx + 1)
+    if not found:
+        return None
+    # 客户端可能先打印一段无关的对象日志；生成结果一定带 value 字段，优先取它
+    for obj in found:
+        if "value" in obj:
+            return obj
+    return found[0]
+
+
+def project_root() -> str:
+    """客户端存放工程的默认目录。实测 42 个工程都在这里。"""
+    return os.path.join(os.path.expanduser("~"), "Documents", "LCEDA-Pro", "projects")
+
+
+def project_exists(name: str, root: str | None = None) -> str | None:
+    """检查同名工程是否已存在，存在则返回其路径。
+
+    客户端对同名工程是**静默失败**（createProject 返回空），如果不预检，
+    用户只会看到「没有原理图页」和一堆引脚找不到，很难定位。
+    """
+    path = os.path.join(root or project_root(), name)
+    return path if os.path.isdir(path) else None
 
 
 def shquote(path: str) -> str:

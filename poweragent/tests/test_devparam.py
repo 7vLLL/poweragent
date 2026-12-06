@@ -7,7 +7,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from poweragent.devparam import (  # noqa: E402
-    parse_description, parse_quantity, get_param, get_quantity,
+    parse_description, parse_quantity, parse_range, get_param, get_quantity,
 )
 
 # 三条真实返回，未做任何改写
@@ -84,6 +84,26 @@ class TestGetQuantity(unittest.TestCase):
         p = {"额定电压": "50V"}
         self.assertEqual(get_param(p, "工作电压", "额定电压"), "50V")
         self.assertEqual(get_param(p, "不存在"), "")
+
+
+class TestParseRange(unittest.TestCase):
+    """额定电压范围解析。实测数据里两种写法都有：区间与单值上限。"""
+
+    def test_halfwidth_tilde(self):
+        self.assertEqual(parse_range("4.5V~28V"), (4.5, 28.0))
+
+    def test_fullwidth_tilde(self):
+        self.assertEqual(parse_range("2.5V～24V"), (2.5, 24.0))
+
+    def test_single_value_is_max(self):
+        self.assertEqual(parse_range("15V"), (15.0, 15.0))
+
+    def test_placeholder_returns_none(self):
+        """MT3608 的输出电流就是 `-`，表示未给出，不能编一个额定值。"""
+        self.assertIsNone(parse_range("-"))
+
+    def test_garbage_returns_none(self):
+        self.assertIsNone(parse_range("abc"))
 
 
 if __name__ == "__main__":
