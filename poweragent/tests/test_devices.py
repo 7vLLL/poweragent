@@ -101,5 +101,28 @@ class TestAllowFloat(unittest.TestCase):
         self.assertIn("U1.4", out[0])
 
 
+class TestCircuitDeviceConsistency(unittest.TestCase):
+    """连接表写的引脚名必须在器件表里存在，否则运行时查不到、线画不出来。"""
+
+    def _check(self, spec, ctrl_key):
+        entry = get(ctrl_key)
+        names = set(entry.pins or {})
+        for net in spec.nets:
+            for pin in net.pins:
+                des, fn = pin.split(".", 1)
+                if des == "U1" and fn.isdigit() is False:
+                    self.assertIn(fn, names,
+                                  f"{entry.device} 没有名为 {fn} 的引脚（网络 {net.name}）")
+
+    def test_ldo(self):
+        self._check(ldo_3v3(), "ldo_3v3_1a")
+
+    def test_buck(self):
+        self._check(buck_adj(), "buck_3a")
+
+    def test_boost(self):
+        self._check(boost_5v(), "boost_mt3608")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

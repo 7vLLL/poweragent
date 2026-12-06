@@ -23,7 +23,7 @@
 |---|---|---|
 | `poweragent/devparam.py` | 解析器件参数字符串，支持 `100nF` / `4.7uH` / `1.2A` 等单位换算 | 14 项 |
 | `poweragent/calc.py` | Buck / Boost / LDO 参数计算与拓扑推荐规则 | 16 项 |
-| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，并跑 DRC 自检 | 20 项 |
+| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，含三层自检 | 29 项 |
 | `poweragent/devices.py` | 本地器件表：精确器件名、料号、实测参数、引脚功能 | 6 项 |
 | `poweragent/circuits.py` | LDO / Buck / Boost 三类拓扑的连接模板 | 4 项 |
 
@@ -66,7 +66,7 @@ print(summarize_drc(r.get('value',{}).get('drcPass')))
 无第三方依赖，Python 3.10+。
 
 ```bash
-# 全部测试（应为 58 项通过）
+# 全部测试（应为 67 项通过）
 python -m unittest discover -s poweragent/tests
 
 # 单看某个算例

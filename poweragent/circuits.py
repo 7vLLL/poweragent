@@ -25,7 +25,7 @@ def ldo_3v3(project: str = "LdoGen") -> Spec:
         nets=[
             Net("VIN", ["C1.1", "U1.VIN"]),
             Net("GND", ["C1.2", "U1.GND", "C2.2"]),
-            Net("VOUT", ["C2.1", "U1.VOUT", "U1.TAB"]),
+            Net("VOUT", ["C2.1", "U1.VOUT"]),   # 实测 VOUT 同时是 2 脚与 4 脚，会一并连上
         ],
     )
 
@@ -73,7 +73,7 @@ def boost_5v(project: str = "BoostGen") -> Spec:
       SW   接电感另一端与二极管阳极
       二极管阴极出 VOUT，接输出电容与分压上端
       FB   接分压中点
-    二极管引脚用编号引用（库内 SS34 的 pinName 未实测，用 1/2 更稳）。
+    二极管引脚按功能名引用（实测 SS34：1=K 阴极、2=A 阳极）。
     """
     u = get("boost_mt3608"); c = get("cap_100n_0603")
     ind = get("ind_4u7"); res = get("res_10k_0603"); d = get("diode_ss34")
@@ -90,8 +90,8 @@ def boost_5v(project: str = "BoostGen") -> Spec:
         ],
         nets=[
             Net("VIN", ["U1.VIN", "U1.EN", "C1.1", "L1.1"]),
-            Net("SW", ["U1.SW", "L1.2", "D1.1"]),
-            Net("VOUT", ["D1.2", "C2.1", "R1.1"]),
+            Net("SW", ["U1.SW", "L1.2", "D1.A"]),
+            Net("VOUT", ["D1.K", "C2.1", "R1.1"]),
             Net("FB", ["U1.FB", "R1.2", "R2.1"]),
             Net("GND", ["U1.GND", "C1.2", "C2.2", "R2.2"]),
         ],

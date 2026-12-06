@@ -60,6 +60,10 @@ class Spec:
     def validate(self) -> list[str]:
         """生成前自检，返回问题列表。空列表表示可生成。"""
         problems: list[str] = []
+        if not self.project or not self.project.strip():
+            problems.append("项目名不能为空")
+        elif not all(ch.isalnum() or ch in "_-" for ch in self.project):
+            problems.append(f"项目名只允许字母、数字、下划线、连字符：{self.project!r}")
         if not self.parts:
             problems.append("没有任何器件")
         if not self.nets:
@@ -70,6 +74,14 @@ class Spec:
         for p in self.parts:
             if not p.des or not p.device:
                 problems.append(f"器件信息不完整：{p}")
+        # 器件过近时引线（长 stub）可能重叠；重叠的引线会被客户端合并进同一图元，
+        # 多个网络名挤在一起就是电气短路。这里只拦明显错误，精确碰撞留给生成后自检。
+        parts = list(self.parts)
+        for i in range(len(parts)):
+            for j in range(i + 1, len(parts)):
+                a, b = parts[i], parts[j]
+                if abs(a.x - b.x) < 2 * self.stub and abs(a.y - b.y) < 2 * self.stub:
+                    problems.append(f"器件 {a.des} 与 {b.des} 距离过近（{a.x},{a.y} / {b.x},{b.y}）")
         for n in self.nets:
             if len(n.pins) < 2:
                 problems.append(f"网络 {n.name} 只有 {len(n.pins)} 个引脚，无法连线")
@@ -111,9 +123,16 @@ for (const p of SPEC.parts) {
     for (const pin of (pinList || [])) {
       const rec = { x: pin.x, y: pin.y, rot: pin.rotation, name: pin.pinName, num: String(pin.pinNumber) };
       r.pins[p.des + '.' + pin.pinNumber] = rec;
-      // 同时按功能名建索引：设计中用 U1.VIN / U1.SW 这种写法更稳，
-      // 换芯片时不必改连接表。同名引脚（如多个 GND）以后出现的为准。
-      if (pin.pinName) r.pins[p.des + '.' + pin.pinName] = rec;
+      // 按功能名建索引，值是数组：同一功能可能有多个引脚。
+      // 实测 AMS1117 的 2 脚与 4 脚 pinName 都是 VOUT，若只存一个，
+      // 另一个引脚就永远连不上，表现为 DRC 报悬空。
+      // pinName 与编号相同时（无源器件常是 "1"/"2"）不再建名索引，
+      // 否则会覆盖按号索引、把对象当数组 push 而报错
+      if (pin.pinName && String(pin.pinName) !== String(pin.pinNumber)) {
+        const nk = p.des + '.' + pin.pinName;
+        if (!r.pins[nk]) r.pins[nk] = [];
+        r.pins[nk].push(rec);
+      }
     }
     r.steps.push('placed ' + p.des + ' pins=' + (pinList || []).length);
   } catch (e) {
@@ -126,23 +145,56 @@ await wait(1200);
 //    实测教训：长线会把多个网络合并进同一个 WIRE 图元，网络名全挂在一个图元上，
 //    结果 VIN/GND/VOUT 电气上被短接。原理图的标准做法是每个引脚拉一小段引线并标网络名，
 //    同名网络靠名字隐式连通，这样各网络图元独立，不会合并。
+const segs = [];
 for (const n of SPEC.nets) {
   for (const k of n.pins) {
-    const p = r.pins[k];
-    if (!p) { r.errors.push('引脚坐标缺失: ' + k); continue; }
-    try {
-      // 引脚朝向决定引线方向：rot 180 表示引脚在器件左侧，必须向左引出，
-      // 否则引线会穿进器件本体
-      const dir = (p.rot === 180) ? -1 : 1;
-      await eda.sch_PrimitiveWire.create([[p.x, p.y, p.x + dir * SPEC.stub, p.y]], n.name);
-      r.steps.push('stub ' + n.name + ' @' + k + ' dir=' + dir);
-    } catch (e) {
-      r.errors.push('引线失败 ' + n.name + ' @' + k + ': ' + e);
+    const raw = r.pins[k];
+    if (!raw) { r.errors.push('引脚坐标缺失: ' + k); continue; }
+    const list = Array.isArray(raw) ? raw : [raw];
+    for (const p of list) {
+      try {
+        // 引脚朝向决定引线方向：rot 180 表示引脚在器件左侧，必须向左引出，
+        // 否则引线会穿进器件本体
+        const dir = (p.rot === 180) ? -1 : 1;
+        const ex = p.x + dir * SPEC.stub;
+        await eda.sch_PrimitiveWire.create([[p.x, p.y, ex, p.y]], n.name);
+        r.steps.push('stub ' + n.name + ' @' + k + (p.num ? '#' + p.num : '') + ' dir=' + dir);
+        segs.push({ net: n.name, pin: k, x1: p.x, y1: p.y, x2: ex, y2: p.y });
+      } catch (e) {
+        r.errors.push('引线失败 ' + n.name + ' @' + k + ': ' + e);
+      }
     }
   }
 }
 await wait(1400);
 try { await eda.sch_Document.save(); r.saved = true; } catch(e) { r.errors.push('保存失败: ' + e); }
+// 几何自检：不同网络若共用端点或落在同一引脚上，客户端会把这些引线算作相连，
+// 结果是网络被合并（电气短路），而 DRC 未必报错。
+const coll = [];
+const key = (x, y) => x + ',' + y;
+const owners = {};
+for (const g of segs) {
+  for (const pt of [key(g.x1, g.y1), key(g.x2, g.y2)]) {
+    if (!owners[pt]) owners[pt] = new Set();
+    owners[pt].add(g.net);
+  }
+}
+for (const pt in owners) {
+  if (owners[pt].size > 1) coll.push('端点 ' + pt + ' 被多个网络占用: ' + Array.from(owners[pt]).join('/'));
+}
+// 引线终点若落在其它器件的引脚上，同样视为连通
+const pinPts = {};
+for (const k in r.pins) {
+  const raw = r.pins[k];
+  for (const q of (Array.isArray(raw) ? raw : [raw])) pinPts[key(q.x, q.y)] = k;
+}
+for (const g of segs) {
+  const hit = pinPts[key(g.x2, g.y2)];
+  if (hit && hit.split('.')[0] !== g.pin.split('.')[0]) {
+    coll.push('引线终点落在其它器件引脚 ' + hit + '（网络 ' + g.net + '）');
+  }
+}
+r.collisions = coll;
 await wait(900);
 if (SPEC.drc) {
   try { r.drcPass = await eda.sch_Drc.check(true, false, true); }
@@ -190,9 +242,18 @@ def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, A
             f'&& {lceda} invoke --session "$S" --ext-uuid eda --code "$(cat {shquote(js_path)})" '
             f'2>&1 | grep -v node_bindings | head -c 20000'
         )
-        out = subprocess.run(["bash", "-lc", cmd], capture_output=True,
-                             text=True, encoding="utf-8", errors="replace",
-                             timeout=timeout, env={**os.environ, "NODE_OPTIONS": ""})
+        try:
+            out = subprocess.run(["bash", "-lc", cmd], capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace",
+                                 timeout=timeout, env={**os.environ, "NODE_OPTIONS": ""})
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "stage": "timeout",
+                    "hint": f"生成超时（{timeout}s）；客户端可能未响应或会话失效"}
+        except FileNotFoundError:
+            return {"ok": False, "stage": "env",
+                    "hint": f"找不到命令 {lceda}；请确认嘉立创EDA CLI 已安装并在 PATH 中"}
+        except OSError as exc:
+            return {"ok": False, "stage": "env", "hint": f"执行失败：{exc}"}
         raw = (out.stdout or "").strip()
         if not raw:
             return {"ok": False, "stage": "run", "stderr": (out.stderr or "")[-800:]}
@@ -261,8 +322,9 @@ def resolve_allow_float(allow_float: list[str] | None, pins: dict | None) -> set
         if not isinstance(item, str) or "." not in item:
             continue
         rec = (pins or {}).get(item)
-        if isinstance(rec, dict) and rec.get("num"):
-            out.add(item.split(".", 1)[0] + "." + str(rec["num"]))
+        first = rec[0] if isinstance(rec, list) and rec else rec
+        if isinstance(first, dict) and first.get("num"):
+            out.add(item.split(".", 1)[0] + "." + str(first["num"]))
         else:
             out.add(item)      # 已经是引脚号，或查不到就原样保留
     return out
@@ -285,3 +347,10 @@ def filter_drc(violations: Any, allow_float: list[str] | None = None,
             continue
         out.append(line)
     return out
+
+
+def summarize_collisions(collisions: Any) -> list[str]:
+    """几何碰撞结果转可读条目。空列表表示引线互不干扰。"""
+    if not collisions:
+        return []
+    return [f"几何冲突：{c}" for c in collisions]

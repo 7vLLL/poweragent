@@ -7,7 +7,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from poweragent.builder import Part, Net, Spec, render_js, summarize_drc  # noqa: E402
+from poweragent.builder import (Part, Net, Spec, render_js, summarize_drc,  # noqa: E402
+                                resolve_allow_float)
 
 
 def _ldo_spec() -> Spec:
@@ -103,6 +104,43 @@ class TestDrcSummary(unittest.TestCase):
 
     def test_none_is_reported_not_silently_passed(self):
         self.assertTrue(summarize_drc(None))
+
+
+class TestSpecHardening(unittest.TestCase):
+    """针对自检中发现的缺陷补的用例。"""
+
+    def _base(self, **kw):
+        return Spec(kw.pop("project", "Demo"),
+                    parts=kw.pop("parts", [Part("U1", "D", 100, 100)]),
+                    nets=kw.pop("nets", [Net("N", ["U1.1", "U1.2"])]), **kw)
+
+    def test_empty_project_name_rejected(self):
+        self.assertTrue(any("项目名" in p for p in self._base(project="").validate()))
+
+    def test_project_name_with_illegal_chars_rejected(self):
+        for bad in ("a b", "a'b", 'a"b', "a/b"):
+            self.assertTrue(any("项目名" in p for p in self._base(project=bad).validate()),
+                            f"{bad!r} 应被拒绝")
+
+    def test_project_name_with_allowed_chars(self):
+        for ok in ("Buck_1", "ldo-3v3", "ABC"):
+            self.assertEqual(self._base(project=ok).validate(), [], f"{ok!r} 应通过")
+
+    def test_too_close_parts_rejected(self):
+        """器件过近会让引线重叠，重叠的引线会被合并成同一图元导致短路。"""
+        s = self._base(parts=[Part("U1", "D", 100, 100), Part("C1", "D2", 105, 100)])
+        self.assertTrue(any("距离过近" in p for p in s.validate()))
+
+    def test_parts_far_enough_pass(self):
+        s = self._base(parts=[Part("U1", "D", 100, 100), Part("C1", "D2", 200, 100)])
+        self.assertEqual(s.validate(), [])
+
+
+class TestAllowFloatArray(unittest.TestCase):
+    def test_resolves_from_array_index(self):
+        """同名多引脚时索引值是数组，取首个解析。"""
+        pins = {"U1.NC": [{"num": "6", "name": "NC"}], "U1.6": {"num": "6"}}
+        self.assertEqual(resolve_allow_float(["U1.NC"], pins), {"U1.6"})
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ DEVICES: dict[str, DeviceEntry] = {
         lcsc="C6186",
         params="输出极性:正极;工作电压:15V;输出电压:3.3V;输出电流:1A;"
                "电源纹波抑制比(PSRR):72dB@(120Hz);输出类型:固定;",
-        pins={"GND": 1, "VOUT": 2, "VIN": 3, "TAB": 4},
+        pins={"GND": 1, "VOUT": 2, "VIN": 3},   # 实测 4 脚 pinName 也是 VOUT，非 TAB
     ),
     # 升压控制器：参数完整
     "boost_mt3608": DeviceEntry(
@@ -73,7 +73,7 @@ DEVICES: dict[str, DeviceEntry] = {
         role="cap",
         lcsc=None,
         params="容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
-        pins={},
+        pins={"K": 1, "A": 2},   # 实测 1=K(阴极) 2=A(阳极)
     ),
     # 电感：库内存在，但取不到电气参数（无法校验饱和电流，如实标注）
     "ind_4u7": DeviceEntry(
