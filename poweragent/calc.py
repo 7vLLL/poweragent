@@ -49,6 +49,8 @@ class BoostResult:
     peak_current_a: float
     required_isat_a: float
     cout_f: float
+    fb_top_ohm: float = 0.0
+    fb_bottom_ohm: float = 0.0
     notes: list[str] = field(default_factory=list)
 
 
@@ -119,8 +121,13 @@ def buck_calc(vin: float, vout: float, iout: float,
 def boost_calc(vin: float, vout: float, iout: float,
                fsw: float = DEFAULT_FSW, eta: float = DEFAULT_ETA,
                ripple_ratio: float = DEFAULT_RIPPLE_RATIO,
-               vout_ripple_ratio: float = DEFAULT_VOUT_RIPPLE) -> BoostResult:
+               vout_ripple_ratio: float = DEFAULT_VOUT_RIPPLE,
+               vref: float = 0.6,
+               r_bottom: float = 10_000.0) -> BoostResult:
     """Boost（升压）关键参数。
+
+    MT3608 的反馈基准为 0.6V（Buck 常见 0.8V），故 vref 单独给默认值。
+    反馈分压 Vout = Vref * (1 + Rtop/Rbottom)，固定 Rbottom 反推 Rtop。
 
     D   = 1 - Vin * eta / Vout
     ΔIL 按输入侧电流计算（Iin = Iout / (1 - D) * eta 近似）
@@ -143,10 +150,12 @@ def boost_calc(vin: float, vout: float, iout: float,
     dvout = vout * vout_ripple_ratio
     cout = iout * d / (fsw * dvout)
 
+    r_top = r_bottom * (vout / vref - 1)
+
     notes: list[str] = []
     if d > 0.8:
         notes.append(f"占空比 {d:.2f} 偏高，峰值电流与应力较大")
-    return BoostResult(d, l, d_il, peak, isat, cout, notes)
+    return BoostResult(d, l, d_il, peak, isat, cout, r_top, r_bottom, notes)
 
 
 def recommend_topology(vin_min: float, vin_max: float, vout: float, iout: float,

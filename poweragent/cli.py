@@ -60,7 +60,7 @@ def _print_calc(args: argparse.Namespace) -> int:
 
 def _print_validate(args: argparse.Namespace) -> int:
     builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
-    spec = builders[args.topology](args.project or f"{args.topology.upper()}Demo")
+    spec = _build(builders[args.topology], args)
     problems = spec.validate()
     print(f"拓扑：{config_name(args.topology)}")
     print(f"器件：{len(spec.parts)} 个，网络：{len(spec.nets)} 个")
@@ -73,6 +73,17 @@ def _print_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build(builder, args):
+    """把命令行给的需求参数传进模板；未给则用模板默认值。"""
+    kw = {}
+    for name in ("vin", "vout", "iout"):
+        val = getattr(args, name, None)
+        if val is not None:
+            kw[name] = val
+    project = args.project or f"{args.topology.upper()}Gen"
+    return builder(project, **kw)
+
+
 def config_name(topo: str) -> str:
     return {"ldo": "LDO（AMS1117-3.3）", "buck": "Buck（TPS54302）",
             "boost": "Boost（MT3608 + SS34）"}.get(topo, topo)
@@ -82,7 +93,7 @@ def _print_gen(args: argparse.Namespace) -> int:
     from .builder import filter_drc, run, summarize_collisions
 
     builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
-    spec = builders[args.topology](args.project or f"{args.topology.upper()}Gen")
+    spec = _build(builders[args.topology], args)
     problems = spec.validate()
     if problems:
         print("规格校验未通过：")
@@ -152,6 +163,12 @@ def _verify_pins(spec, pins_index: dict) -> list[str]:
     return out
 
 
+def _add_spec_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--vin", type=float, default=None, help="输入电压 V（默认按模板）")
+    p.add_argument("--vout", type=float, default=None, help="输出电压 V（默认 3.3 或 5）")
+    p.add_argument("--iout", type=float, default=None, help="输出电流 A")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="poweragent", description="电源方案生成 Agent")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -165,11 +182,13 @@ def build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser("validate", help="只校验电路规格，不生成")
     v.add_argument("--topology", choices=["ldo", "buck", "boost"], required=True)
     v.add_argument("--project", default=None)
+    _add_spec_args(v)
     v.set_defaults(func=_print_validate)
 
     g = sub.add_parser("gen", help="生成真实工程并自检（需要客户端）")
     g.add_argument("--topology", choices=["ldo", "buck", "boost"], required=True)
     g.add_argument("--project", default=None)
+    _add_spec_args(g)
     g.add_argument("--json", action="store_true", help="额外输出机器可读结果")
     g.set_defaults(func=_print_gen)
     return p

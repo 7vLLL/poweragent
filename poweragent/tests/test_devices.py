@@ -6,7 +6,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from poweragent.devices import DEVICES, by_role, check_pins_against_live, get  # noqa: E402
+from poweragent.devices import (DEVICES, by_role, check_pins_against_live, get,  # noqa: E402
+                                nearest, pick_divider)
 from poweragent.circuits import boost_5v, buck_adj, ldo_3v3  # noqa: E402
 from poweragent.builder import filter_drc, resolve_allow_float  # noqa: E402
 
@@ -136,6 +137,64 @@ class TestCircuitDeviceConsistency(unittest.TestCase):
 
     def test_boost(self):
         self._check(boost_5v(), "boost_mt3608")
+
+
+class TestParamDrivenSelection(unittest.TestCase):
+    """器件必须由参数计算结果决定，而不是写死。"""
+
+    def test_buck_divider_matches_target(self):
+        """目标 3.3V、Vref 0.8V → 上臂应约 31.6k，实际输出接近 3.3V。"""
+        s = buck_adj(vin=12, vout=3.3, iout=2)
+        r1 = next(p for p in s.parts if p.des == "R1")
+        self.assertEqual(r1.device, "RC0603FR-0731K6L")
+        self.assertLess(abs(s.facts.actual_vout - 3.3), 0.1)
+
+    def test_boost_divider_matches_target(self):
+        """目标 5V、Vref 0.6V → 上臂应约 75k。"""
+        s = boost_5v(vin=3.7, vout=5, iout=1)
+        r1 = next(p for p in s.parts if p.des == "R1")
+        self.assertEqual(r1.device, "CRCW060375K0FKEA")
+        self.assertLess(abs(s.facts.actual_vout - 5.0), 0.2)
+
+    def test_unsupported_vout_rejected(self):
+        """器件表凑不出目标电压时必须拒绝，而不是给一个偏很多的电路。"""
+        with self.assertRaises(ValueError):
+            boost_5v(vin=3.7, vout=12, iout=0.5)
+
+    def test_inductor_never_below_required(self):
+        """电感宁大不小：感值偏小会让纹波超标。"""
+        s = buck_adj(vin=12, vout=3.3, iout=2)
+        l1 = next(p for p in s.parts if p.des == "L1")
+        self.assertEqual(l1.device, "SWPA6045S100MT")   # 10µH ≥ 计算 9.38µH
+
+    def test_output_cap_bank_enough(self):
+        """Boost 输出需 14.8µF，单颗 10µF 不够，应并联两颗。"""
+        s = boost_5v(vin=3.7, vout=5, iout=1)
+        caps = [p for p in s.parts if p.des.startswith("C") and p.des != "C1"]
+        self.assertGreaterEqual(len(caps), 2)
+
+
+class TestNearestAtLeast(unittest.TestCase):
+    def test_picks_smallest_not_below_target(self):
+        e = nearest("ind", 5.76e-6, at_least=True)
+        self.assertGreaterEqual(e.value, 5.76e-6)
+
+    def test_falls_back_to_largest_when_none_big_enough(self):
+        e = nearest("ind", 100e-6, at_least=True)
+        self.assertEqual(e.value, max(d.value for d in DEVICES.values()
+                                      if d.role == "ind" and d.value))
+
+
+class TestPickDivider(unittest.TestCase):
+    def test_3v3_uses_31k6(self):
+        e, n, act, real, err = pick_divider(3.3, 0.8)
+        self.assertEqual(e.device, "RC0603FR-0731K6L")
+        self.assertEqual(n, 1)
+        self.assertLess(err, 0.02)
+
+    def test_rejects_when_error_too_large(self):
+        with self.assertRaises(ValueError):
+            pick_divider(12.0, 0.6)
 
 
 if __name__ == "__main__":

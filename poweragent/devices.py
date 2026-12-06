@@ -25,6 +25,7 @@ class DeviceEntry:
     lcsc: Optional[str] = None     # 立创料号
     params: Optional[str] = None   # 实测 description 原文
     pins: Optional[dict] = None    # 实测引脚名 → 引脚号
+    value: Optional[float] = None  # 标称值：电阻 Ω、电容 F、电感 H
 
 
 # 全部数据来自 2026-12-06 的实测返回
@@ -65,6 +66,7 @@ DEVICES: dict[str, DeviceEntry] = {
         lcsc=None,
         params=None,
         pins={"K": 1, "A": 2},   # 实测 1=K(阴极) 2=A(阳极)
+        value=None,
     ),
     # 电容：参数完整
     "cap_100n_0603": DeviceEntry(
@@ -74,6 +76,7 @@ DEVICES: dict[str, DeviceEntry] = {
         lcsc=None,
         params="容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
         pins={"1": 1, "2": 2},   # 实测 pinName 就是 "1"/"2"
+        value=100e-9,            # 100nF
     ),
     # 10µF 电容：库内存在，取不到参数（无法校验 ESR）
     "cap_10u": DeviceEntry(
@@ -83,6 +86,7 @@ DEVICES: dict[str, DeviceEntry] = {
         lcsc=None,
         params=None,
         pins={"1": 1, "2": 2},
+        value=10e-6,             # 10µF
     ),
     # 4.7µF 电容：库内存在，取不到参数
     "cap_4u7": DeviceEntry(
@@ -92,6 +96,7 @@ DEVICES: dict[str, DeviceEntry] = {
         lcsc=None,
         params=None,
         pins={"1": 1, "2": 2},
+        value=4.7e-6,            # 4.7µF
     ),
     # 10µH 电感：库内存在，取不到参数（无法校验饱和电流）
     "ind_10u": DeviceEntry(
@@ -101,6 +106,7 @@ DEVICES: dict[str, DeviceEntry] = {
         lcsc=None,
         params=None,
         pins={"1": 1, "2": 2},
+        value=10e-6,             # 10µH
     ),
     # 电感：库内存在，但取不到电气参数（无法校验饱和电流，如实标注）
     "ind_4u7": DeviceEntry(
@@ -109,7 +115,28 @@ DEVICES: dict[str, DeviceEntry] = {
         role="ind",
         lcsc=None,
         params=None,
-        pins={"1": 1, "2": 2},   # 实测 pinName 就是 "1"/"2"
+        pins={"1": 1, "2": 2},
+        value=4.7e-6,            # 4.7µH   # 实测 pinName 就是 "1"/"2"
+    ),
+    # 31.6k 电阻：库内存在（实测搜索命中 RC0603FR-0731K6L）
+    "res_31k6": DeviceEntry(
+        key="res_31k6",
+        device="RC0603FR-0731K6L",
+        role="res",
+        lcsc=None,
+        params=None,
+        pins={"1": 1, "2": 2},
+        value=31_600.0,
+    ),
+    # 75k 电阻：库内存在（实测搜索命中 CRCW060375K0FKEA）
+    "res_75k": DeviceEntry(
+        key="res_75k",
+        device="CRCW060375K0FKEA",
+        role="res",
+        lcsc=None,
+        params=None,
+        pins={"1": 1, "2": 2},
+        value=75_000.0,
     ),
     # 电阻：库内存在，取不到参数
     "res_10k_0603": DeviceEntry(
@@ -118,7 +145,8 @@ DEVICES: dict[str, DeviceEntry] = {
         role="res",
         lcsc=None,
         params=None,
-        pins={"1": 1, "2": 2},   # 实测 pinName 就是 "1"/"2"
+        pins={"1": 1, "2": 2},
+        value=10_000.0,          # 10kΩ   # 实测 pinName 就是 "1"/"2"
     ),
 }
 
@@ -155,3 +183,71 @@ def check_pins_against_live(entry: DeviceEntry,
         if str(num) not in nums:
             problems.append(f"{entry.device}: 引脚 {name} 表中为 {num}，运行时为 {sorted(nums)}")
     return problems
+
+
+def nearest(role: str, target: float, at_least: bool = False) -> DeviceEntry:
+    """在指定角色里找标称值最接近 target 的器件。
+
+    用对数距离而非线性差：阻值/容值跨越多个数量级，线性距离会系统性偏向大值。
+    例：目标 33k，候选 10k 与 100k，线性距离分别是 23k 与 67k（选 10k），
+    对数距离才是合理的“相对偏差”。
+    """
+    if target <= 0:
+        raise ValueError(f"目标值必须为正，收到 {target}")
+    cands = [d for d in DEVICES.values() if d.role == role and d.value]
+    if not cands:
+        raise KeyError(f"器件表里没有带标称值的 {role} 器件")
+    import math
+    if at_least:
+        # 电感和电容取“不小于”目标值：感值/容值偏小会让纹波超标，
+        # 偏大只是体积与成本代价，工程上后者可接受。
+        bigger = [d for d in cands if d.value >= target]
+        if bigger:
+            return min(bigger, key=lambda d: d.value)
+        return max(cands, key=lambda d: d.value)
+    return min(cands, key=lambda d: abs(math.log(d.value / target)))
+
+
+def nearest_multi(role: str, target: float, max_count: int = 4) -> list[DeviceEntry]:
+    """用同一种器件并联/串联凑出接近 target 的组合。
+
+    返回列表，长度为实际需要的颗数。用于两种情况：
+    1. 单颗容值不足以达到目标（如输出电容需 14.8µF，单颗 10µF）；
+    2. 阻值档次不够（如只有 10k，需要 31.25k 时用 3 颗串联得 30k）。
+    并联按值相加（电容），串联按值相加（电阻，同为串联语义），故统一按倍数累加。
+    """
+    one = nearest(role, target)
+    n = max(1, min(max_count, int(round(target / one.value))))
+    return [one] * n
+
+
+def pick_divider(vout: float, vref: float, r_bottom: float = 10_000.0,
+                 max_series: int = 3, max_error: float = 0.05):
+    """挑反馈分压的上臂电阻，返回 (器件, 颗数, 实际阻值, 实际 Vout, 相对误差)。
+
+    只允许同值电阻串联（最多 max_series 颗），避免组合爆炸；
+    误差超过 max_error 直接抛错——宁可拒绝生成，也不给一个输出电压偏一截的电路。
+
+    例：目标 3.3V、Vref 0.8V、下臂 10k → 上臂需 31.25k → 选 31.6k，误差 1.1%。
+    """
+    need_vout = 0.0
+    target = r_bottom * (vout / vref - 1)
+    if target <= 0:
+        raise ValueError(f"目标电压 {vout}V 必须高于基准 {vref}V")
+
+    best = None
+    for n in range(1, max_series + 1):
+        entry = nearest("res", target / n)
+        actual = entry.value * n
+        actual_vout = vref * (1 + actual / r_bottom)
+        err = abs(actual / target - 1)
+        if best is None or err < best[4]:
+            best = (entry, n, actual, actual_vout, err)
+
+    if best is None or best[4] > max_error:
+        cands = sorted({d.value for d in DEVICES.values() if d.role == "res"})
+        raise ValueError(
+            f"器件表无法满足 {vout}V 反馈分压：需上臂 {target:.0f}Ω，"
+            f"现有阻值 {cands} 组合后最小误差仍为 {best[4]*100:.1f}%"
+            if best else f"器件表无法满足 {vout}V 反馈分压")
+    return best
