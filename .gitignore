@@ -1,4 +1,5 @@
 __pycache__/
 *.pyc
 .session
-0819f05c4eef4c71ace90d822a990e87/
+# 客户端符号缓存：同名可能是目录也可能是 SQLite 文件，去掉尾斜杠才能同时匹配
+0819f05c4eef4c71ace90d822a990e87

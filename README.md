@@ -149,3 +149,7 @@ poweragent/
 │   └── 技术验证报告.md
 └── README.md
 ```
+
+## 许可
+
+MIT，见 [`LICENSE`](LICENSE)。
