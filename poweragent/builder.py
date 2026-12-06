@@ -247,10 +247,10 @@ def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, A
     try:
         # 会话 id 从启动输出里取，随后立即在同一 shell 内 invoke
         cmd = (
-            f'S=$( {lceda} open --headless true 2>/dev/null '
+            f'S=$( {shquote(lceda)} open --headless true 2>/dev/null '
             f'| grep -v node_bindings '
             f'| python -c "import sys,json;print(json.loads(sys.stdin.read())[\'value\'][\'sessionId\'])" ) '
-            f'&& {lceda} invoke --session "$S" --ext-uuid eda --code "$(cat {shquote(js_path)})" '
+            f'&& {shquote(lceda)} invoke --session "$S" --ext-uuid eda --code "$(cat {shquote(js_path)})" '
             f'2>&1 | grep -v node_bindings | head -c 20000'
         )
         try:
@@ -354,10 +354,23 @@ def filter_drc(violations: Any, allow_float: list[str] | None = None,
     allowed = resolve_allow_float(allow_float, pins)
     out: list[str] = []
     for line in readable:
-        if "引脚悬空" in line and any(p in line for p in allowed):
+        if "引脚悬空" in line and _all_pins_listed(line, allowed):
             continue
         out.append(line)
     return out
+
+
+def _all_pins_listed(line: str, allowed: set[str]) -> bool:
+    """判断这条告警涉及的所有引脚是否都在白名单内。
+
+    必须按引脚精确比较，不能用子串匹配：白名单里写了 U1.1 时，
+    子串判断会把 U1.10、U1.11 的真实悬空一并滤掉（假阴性，比误报危险）。
+    """
+    tail = line.split("：", 1)[-1] if "：" in line else line
+    pins = {p.strip() for p in tail.replace("，", ",").split(",") if p.strip()}
+    if not pins:
+        return False
+    return pins.issubset(allowed)
 
 
 def summarize_collisions(collisions: Any) -> list[str]:

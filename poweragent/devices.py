@@ -64,7 +64,7 @@ DEVICES: dict[str, DeviceEntry] = {
         role="diode",
         lcsc=None,
         params=None,
-        pins={},
+        pins={"K": 1, "A": 2},   # 实测 1=K(阴极) 2=A(阳极)
     ),
     # 电容：参数完整
     "cap_100n_0603": DeviceEntry(
@@ -73,7 +73,7 @@ DEVICES: dict[str, DeviceEntry] = {
         role="cap",
         lcsc=None,
         params="容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
-        pins={"K": 1, "A": 2},   # 实测 1=K(阴极) 2=A(阳极)
+        pins={"1": 1, "2": 2},   # 实测 pinName 就是 "1"/"2"
     ),
     # 电感：库内存在，但取不到电气参数（无法校验饱和电流，如实标注）
     "ind_4u7": DeviceEntry(
@@ -82,7 +82,7 @@ DEVICES: dict[str, DeviceEntry] = {
         role="ind",
         lcsc=None,
         params=None,
-        pins={},
+        pins={"1": 1, "2": 2},   # 实测 pinName 就是 "1"/"2"
     ),
     # 电阻：库内存在，取不到参数
     "res_10k_0603": DeviceEntry(
@@ -91,7 +91,7 @@ DEVICES: dict[str, DeviceEntry] = {
         role="res",
         lcsc=None,
         params=None,
-        pins={},
+        pins={"1": 1, "2": 2},   # 实测 pinName 就是 "1"/"2"
     ),
 }
 
@@ -106,19 +106,25 @@ def by_role(role: str) -> list[DeviceEntry]:
     return [d for d in DEVICES.values() if d.role == role]
 
 
-def check_pins_against_live(entry: DeviceEntry, live_pins: dict[str, str]) -> list[str]:
+def check_pins_against_live(entry: DeviceEntry,
+                            live_pins: dict[str, str | set[str] | list[str]]) -> list[str]:
     """把表里的引脚号与运行时读到的 pinName 对照，返回差异说明。
 
-    live_pins 形如 {"GND": "1", "SW": "2"}（来自 getAllPinsByPrimitiveId 的 pinName/pinNumber）。
+    live_pins 形如 {"GND": "1", "VOUT": {"2", "4"}}。同一功能名可能对应多个引脚
+    （实测 AMS1117 的 2 脚与 4 脚都叫 VOUT），所以按**集合**比对：
+    表里记的编号只要出现在该名字的集合里就算一致。
+
     用途：器件库若被更新导致引脚定义变化，这里能立刻发现，而不是画出一块错板。
     """
     if not entry.pins:
         return []
     problems: list[str] = []
     for name, num in entry.pins.items():
-        live = live_pins.get(name)
-        if live is None:
+        raw = live_pins.get(name)
+        if raw is None:
             problems.append(f"{entry.device}: 运行时找不到名为 {name} 的引脚（表里记为 {num}）")
-        elif str(live) != str(num):
-            problems.append(f"{entry.device}: 引脚 {name} 表中为 {num}，运行时为 {live}")
+            continue
+        nums = {str(x) for x in (raw if isinstance(raw, (set, list)) else {raw})}
+        if str(num) not in nums:
+            problems.append(f"{entry.device}: 引脚 {name} 表中为 {num}，运行时为 {sorted(nums)}")
     return problems

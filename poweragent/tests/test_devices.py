@@ -39,6 +39,19 @@ class TestDeviceTable(unittest.TestCase):
         live = {"GND": "1", "SW": "2", "VIN": "3", "FB": "4", "EN": "5", "BOOT": "6"}
         self.assertEqual(check_pins_against_live(d, live), [])
 
+    def test_pin_check_accepts_multi_pin_same_name(self):
+        """同名多引脚按集合比对：AMS1117 的 VOUT 同时是 2 脚与 4 脚。"""
+        d = get("ldo_3v3_1a")
+        live = {"GND": {"1"}, "VOUT": {"2", "4"}, "VIN": {"3"}}
+        self.assertEqual(check_pins_against_live(d, live), [])
+
+    def test_pin_check_detects_wrong_number_in_set(self):
+        d = get("ldo_3v3_1a")
+        live = {"GND": {"1"}, "VOUT": {"4"}, "VIN": {"3"}}
+        problems = check_pins_against_live(d, live)
+        self.assertTrue(problems)
+        self.assertIn("VOUT", problems[0])
+
     def test_pin_check_detects_drift(self):
         """器件库更新导致引脚变化时，必须报出来而不是画错板。"""
         d = get("buck_3a")

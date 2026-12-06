@@ -23,7 +23,7 @@
 |---|---|---|
 | `poweragent/devparam.py` | 解析器件参数字符串，支持 `100nF` / `4.7uH` / `1.2A` 等单位换算 | 14 项 |
 | `poweragent/calc.py` | Buck / Boost / LDO 参数计算与拓扑推荐规则 | 16 项 |
-| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，含三层自检 | 29 项 |
+| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，含四层自检 | 32 项 |
 | `poweragent/devices.py` | 本地器件表：精确器件名、料号、实测参数、引脚功能 | 6 项 |
 | `poweragent/circuits.py` | LDO / Buck / Boost 三类拓扑的连接模板 | 4 项 |
 
@@ -88,7 +88,7 @@ poweragent --help
 | 1 | `python -m poweragent calc --vin 12 --vout 3.3 --iout 2` | 判定为 `buck`，占空比 0.3235、电感 9.38 µH、饱和电流要求 ≥ 2.990 A、输出电容 4.55 µF、反馈分压 Rtop 31250 Ω | 否 |
 | 2 | `python -m poweragent validate --topology buck` | `器件：7 个，网络：6 个`，`校验通过` | 否 |
 | 3 | `python -m poweragent gen --topology ldo --project Demo` | `引线：8 条`、`几何自检：通过`、`DRC：0 违例`，退出码 0；生成物在客户端的工程目录下 | 是 |
-| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 75 tests ... OK` | 否 |
+| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 78 tests ... OK` | 否 |
 
 案例 1、2、4 在没有装客户端的机器上也能跑完，用于核验计算逻辑与电路规格。
 

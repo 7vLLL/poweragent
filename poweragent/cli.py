@@ -16,6 +16,7 @@ import sys
 
 from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
 from .circuits import boost_5v, buck_adj, ldo_3v3
+from .devices import DEVICES, check_pins_against_live
 
 
 def _print_calc(args: argparse.Namespace) -> int:
@@ -110,14 +111,45 @@ def _print_gen(args: argparse.Namespace) -> int:
     for c in coll:
         print(f"  - {c}")
 
+    # 器件表与运行时引脚对照：器件库更新导致引脚定义变化时，
+    # 这里会立刻报出来，而不是画出一块错板才发现
+    pin_problems = _verify_pins(spec, v.get("pins") or {})
+    if pin_problems:
+        print("器件表与运行时引脚不一致：")
+        for pb in pin_problems:
+            print(f"  - {pb}")
+
     drc = filter_drc(v.get("drcPass"), spec.allow_float, v.get("pins"))
     print(f"DRC：{'0 违例' if not drc else str(len(drc)) + ' 条'}")
     for d in drc:
         print(f"  - {d}")
     if args.json:
         print(json.dumps({"stubs": len(stubs), "errors": v.get("errors"),
-                          "collisions": coll, "drc": drc}, ensure_ascii=False))
-    return 0 if not v.get("errors") and not coll and not drc else 1
+                          "collisions": coll, "drc": drc,
+                          "pinCheck": pin_problems}, ensure_ascii=False))
+    bad = bool(v.get("errors")) or bool(coll) or bool(drc) or bool(pin_problems)
+    return 1 if bad else 0
+
+
+def _verify_pins(spec, pins_index: dict) -> list[str]:
+    """把器件表的引脚定义与运行时读到的引脚名/编号对照。"""
+    by_device = {d.device: d for d in DEVICES.values()}
+    out: list[str] = []
+    for part in spec.parts:
+        entry = by_device.get(part.device)
+        if entry is None or not entry.pins:
+            continue
+        live: dict[str, set] = {}
+        for key, val in pins_index.items():
+            des, _, rest = key.partition(".")
+            if des != part.des:
+                continue
+            recs = val if isinstance(val, list) else [val]
+            for rec in recs:
+                if isinstance(rec, dict) and rec.get("name"):
+                    live.setdefault(str(rec["name"]), set()).add(str(rec.get("num", rest)))
+        out.extend(check_pins_against_live(entry, live))
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:

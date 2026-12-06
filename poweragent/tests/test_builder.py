@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from poweragent.builder import (Part, Net, Spec, render_js, summarize_drc,  # noqa: E402
-                                resolve_allow_float)
+                                resolve_allow_float, filter_drc)
 
 
 def _ldo_spec() -> Spec:
@@ -101,6 +101,16 @@ class TestDrcSummary(unittest.TestCase):
     def test_unknown_rule_kept_verbatim(self):
         out = summarize_drc([{"type": "error", "rule": "SOME_NEW_RULE", "primitives": []}])
         self.assertIn("SOME_NEW_RULE", out[0])
+
+    def test_no_substring_false_negative(self):
+        """白名单写 U1.1 时，U1.10 的真实悬空必须保留——子串匹配会漏掉它。"""
+        raw = [{"type": "warn", "rule": "CHECKFLOATPIN",
+                "primitives": [{"designator": "U1", "name": "10"}]},
+               {"type": "warn", "rule": "CHECKFLOATPIN",
+                "primitives": [{"designator": "U1", "name": "1"}]}]
+        out = filter_drc(raw, ["U1.1"], {})
+        self.assertEqual(len(out), 1)
+        self.assertIn("U1.10", out[0])
 
     def test_none_is_reported_not_silently_passed(self):
         self.assertTrue(summarize_drc(None))
