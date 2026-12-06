@@ -1,0 +1,105 @@
+"""器件表与电路模板的测试。"""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+
+from poweragent.devices import DEVICES, by_role, check_pins_against_live, get  # noqa: E402
+from poweragent.circuits import boost_5v, buck_adj, ldo_3v3  # noqa: E402
+from poweragent.builder import filter_drc, resolve_allow_float  # noqa: E402
+
+
+class TestDeviceTable(unittest.TestCase):
+    def test_all_entries_have_required_fields(self):
+        for k, d in DEVICES.items():
+            self.assertEqual(k, d.key)
+            self.assertTrue(d.device, f"{k} 缺器件名")
+            self.assertIn(d.role, {"buck_ic", "boost_ic", "ldo", "cap", "ind", "res", "diode"})
+
+    def test_unknown_key_raises_with_hint(self):
+        with self.assertRaises(KeyError) as ctx:
+            get("no_such_device")
+        self.assertIn("器件表中没有", str(ctx.exception))
+
+    def test_by_role(self):
+        self.assertTrue(by_role("buck_ic"))
+        self.assertTrue(by_role("boost_ic"))
+        self.assertEqual(by_role("nope"), [])
+
+    def test_power_ics_have_params(self):
+        """主控器件必须有参数，否则无法做电气裕量校验。"""
+        for role in ("buck_ic", "boost_ic", "ldo"):
+            for d in by_role(role):
+                self.assertIsNotNone(d.params, f"{d.key} 缺参数")
+
+    def test_pin_check_matches(self):
+        d = get("buck_3a")
+        live = {"GND": "1", "SW": "2", "VIN": "3", "FB": "4", "EN": "5", "BOOT": "6"}
+        self.assertEqual(check_pins_against_live(d, live), [])
+
+    def test_pin_check_detects_drift(self):
+        """器件库更新导致引脚变化时，必须报出来而不是画错板。"""
+        d = get("buck_3a")
+        live = {"GND": "1", "SW": "2", "VIN": "9", "FB": "4", "EN": "5", "BOOT": "6"}
+        problems = check_pins_against_live(d, live)
+        self.assertTrue(problems)
+        self.assertIn("VIN", problems[0])
+
+
+class TestCircuits(unittest.TestCase):
+    def test_ldo_spec(self):
+        s = ldo_3v3()
+        self.assertEqual(len(s.parts), 3)
+        self.assertEqual(len(s.nets), 3)
+        self.assertEqual(s.validate(), [])
+
+    def test_buck_spec(self):
+        s = buck_adj()
+        self.assertEqual(len(s.parts), 7)
+        self.assertEqual(len(s.nets), 6)
+        self.assertEqual(s.validate(), [])
+        names = {n.name for n in s.nets}
+        self.assertEqual(names, {"VIN", "SW", "BOOT", "VOUT", "FB", "GND"})
+
+    def test_boost_spec(self):
+        s = boost_5v()
+        self.assertEqual(len(s.parts), 7)
+        self.assertEqual(len(s.nets), 5)
+        self.assertEqual(s.validate(), [])
+        self.assertEqual(s.allow_float, ["U1.NC"])
+
+    def test_controller_pins_use_function_names(self):
+        """主控芯片按功能名连接（换同功能芯片不必改表）。
+
+        无源器件（电容、电阻、电感）只有两脚，按引脚号连接更直接，属有意为之。
+        """
+        s = buck_adj()
+        ctrl = [p for n in s.nets for p in n.pins if p.startswith("U1.")]
+        self.assertTrue(ctrl)
+        self.assertTrue(all(not p.split(".", 1)[1].isdigit() for p in ctrl),
+                        f"主控引脚应使用功能名，实际出现：{ctrl}")
+
+
+class TestAllowFloat(unittest.TestCase):
+    def test_resolve_name_to_number(self):
+        pins = {"U1.6": {"num": "6", "name": "NC"}, "U1.NC": {"num": "6", "name": "NC"}}
+        self.assertEqual(resolve_allow_float(["U1.NC"], pins), {"U1.6"})
+
+    def test_unknown_name_kept_as_is(self):
+        self.assertEqual(resolve_allow_float(["U1.9"], {}), {"U1.9"})
+
+    def test_filters_intended_float_only(self):
+        raw = [{"type": "warn", "rule": "CHECKFLOATPIN",
+                "primitives": [{"designator": "U1", "name": "6"}]},
+               {"type": "warn", "rule": "CHECKFLOATPIN",
+                "primitives": [{"designator": "U1", "name": "4"}]}]
+        pins = {"U1.NC": {"num": "6", "name": "NC"}}
+        out = filter_drc(raw, ["U1.NC"], pins)
+        self.assertEqual(len(out), 1)
+        self.assertIn("U1.4", out[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

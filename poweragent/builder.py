@@ -55,6 +55,7 @@ class Spec:
     nets: list[Net] = field(default_factory=list)
     stub: float = 15.0      # 每个引脚引线长度（单位 10mil），不能太长以免撞到相邻引脚
     drc: bool = True        # 生成后跑一次原理图 DRC
+    allow_float: list[str] = field(default_factory=list)  # 设计上就该悬空的引脚，如 NC
 
     def validate(self) -> list[str]:
         """生成前自检，返回问题列表。空列表表示可生成。"""
@@ -108,7 +109,11 @@ for (const p of SPEC.parts) {
     if (p.des) { try { await eda.sch_PrimitiveComponent.modify(c.primitiveId, { designator: p.des }); } catch(e) {} }
     const pinList = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.primitiveId);
     for (const pin of (pinList || [])) {
-      r.pins[p.des + '.' + pin.pinNumber] = { x: pin.x, y: pin.y };
+      const rec = { x: pin.x, y: pin.y, rot: pin.rotation, name: pin.pinName, num: String(pin.pinNumber) };
+      r.pins[p.des + '.' + pin.pinNumber] = rec;
+      // 同时按功能名建索引：设计中用 U1.VIN / U1.SW 这种写法更稳，
+      // 换芯片时不必改连接表。同名引脚（如多个 GND）以后出现的为准。
+      if (pin.pinName) r.pins[p.des + '.' + pin.pinName] = rec;
     }
     r.steps.push('placed ' + p.des + ' pins=' + (pinList || []).length);
   } catch (e) {
@@ -126,8 +131,11 @@ for (const n of SPEC.nets) {
     const p = r.pins[k];
     if (!p) { r.errors.push('引脚坐标缺失: ' + k); continue; }
     try {
-      await eda.sch_PrimitiveWire.create([[p.x, p.y, p.x + SPEC.stub, p.y]], n.name);
-      r.steps.push('stub ' + n.name + ' @' + k);
+      // 引脚朝向决定引线方向：rot 180 表示引脚在器件左侧，必须向左引出，
+      // 否则引线会穿进器件本体
+      const dir = (p.rot === 180) ? -1 : 1;
+      await eda.sch_PrimitiveWire.create([[p.x, p.y, p.x + dir * SPEC.stub, p.y]], n.name);
+      r.steps.push('stub ' + n.name + ' @' + k + ' dir=' + dir);
     } catch (e) {
       r.errors.push('引线失败 ' + n.name + ' @' + k + ': ' + e);
     }
@@ -239,4 +247,41 @@ def summarize_drc(violations: Any) -> list[str]:
                 pin = pr.get("name") or pr.get("pinNumber") or ""
                 pins.append(f"{des}.{pin}" if pin else str(des))
         out.append(f"[{level}] {cn}：{', '.join(pins) if pins else '位置未知'}")
+    return out
+
+
+def resolve_allow_float(allow_float: list[str] | None, pins: dict | None) -> set[str]:
+    """把白名单里的「位号.引脚名」解析成「位号.引脚号」。
+
+    DRC 报的是引脚号（U1.6），而设计里写的是功能名（U1.NC）；
+    这里用运行时读到的引脚索引做转换，保持连接表可读。
+    """
+    out: set[str] = set()
+    for item in (allow_float or []):
+        if not isinstance(item, str) or "." not in item:
+            continue
+        rec = (pins or {}).get(item)
+        if isinstance(rec, dict) and rec.get("num"):
+            out.add(item.split(".", 1)[0] + "." + str(rec["num"]))
+        else:
+            out.add(item)      # 已经是引脚号，或查不到就原样保留
+    return out
+
+
+def filter_drc(violations: Any, allow_float: list[str] | None = None,
+               pins: dict | None = None) -> list[str]:
+    """过滤掉设计意图内的悬空告警。
+
+    例：MT3608 的 NC 引脚按规格就该悬空，DRC 会报 CHECKFLOATPIN。
+    这类告警不是缺陷，留着会淹没真正的问题。
+    """
+    readable = summarize_drc(violations)
+    if not allow_float:
+        return readable
+    allowed = resolve_allow_float(allow_float, pins)
+    out: list[str] = []
+    for line in readable:
+        if "引脚悬空" in line and any(p in line for p in allowed):
+            continue
+        out.append(line)
     return out

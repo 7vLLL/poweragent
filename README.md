@@ -23,9 +23,19 @@
 |---|---|---|
 | `poweragent/devparam.py` | 解析器件参数字符串，支持 `100nF` / `4.7uH` / `1.2A` 等单位换算 | 14 项 |
 | `poweragent/calc.py` | Buck / Boost / LDO 参数计算与拓扑推荐规则 | 16 项 |
-| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，并跑 DRC 自检 | 15 项 |
+| `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，并跑 DRC 自检 | 20 项 |
+| `poweragent/devices.py` | 本地器件表：精确器件名、料号、实测参数、引脚功能 | 6 项 |
+| `poweragent/circuits.py` | LDO / Buck / Boost 三类拓扑的连接模板 | 4 项 |
 
-**端到端已跑通**：LDO 电路（AMS1117-3.3 + 两颗 100nF）——3 器件、7 条引线、3 个网络，17 秒生成，**DRC 0 违例**。
+**三类拓扑端到端跑通，DRC 全部 0 违例**
+
+| 拓扑 | 器件 | 网络 | 结果 |
+|---|---|---|---|
+| LDO（AMS1117-3.3） | 3 | 3 | DRC 0 违例 |
+| Buck（TPS54302） | 7 | 6 | DRC 0 违例，18 条引线 |
+| Boost（MT3608 + SS34） | 7 | 5 | DRC 原始 1 条（NC 脚悬空），按设计意图过滤后 0 违例 |
+
+主控芯片按**功能名**连接（`U1.VIN` / `U1.SW` / `U1.FB`），不按引脚号——库里的 `pinName` 本身就是功能名，换一颗引脚编号不同的同功能芯片，连接表不用改。
 
 ```bash
 python -c "
@@ -44,10 +54,10 @@ print(summarize_drc(r.get('value',{}).get('drcPass')))
 
 **未实现**
 
-- 器件参数表（本地维护的 C 编号 → 参数）与自动选型
+- 自动选型（器件表已建，但选型逻辑未写）
 - 模型接入（需 API key）
 - 多方案权衡与设计报告
-- Buck / Boost 的完整电路生成（目前只验证了 LDO）
+- 电感、电阻、二极管取不到参数，无法校验饱和电流与耐压裕量
 
 ---
 
@@ -56,7 +66,7 @@ print(summarize_drc(r.get('value',{}).get('drcPass')))
 无第三方依赖，Python 3.10+。
 
 ```bash
-# 全部测试（应为 45 项通过）
+# 全部测试（应为 58 项通过）
 python -m unittest discover -s poweragent/tests
 
 # 单看某个算例
@@ -86,7 +96,7 @@ poweragent/
 │   ├── devparam.py         # 器件参数解析
 │   ├── calc.py             # 电源参数计算与拓扑规则
 │   ├── builder.py          # 工程生成 + DRC 自检
-│   └── tests/              # 45 项单元测试
+│   ├── tests/              # 58 项单元测试
 ├── docs/
 │   ├── 立项方案.md
 │   └── 技术验证报告.md
