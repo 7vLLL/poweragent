@@ -12,7 +12,7 @@ if not defined PYEXE goto nopython
 if not exist "%PYEXE%" goto nopython
 mode con: cols=112 lines=46 >nul 2>&1
 title poweragent demo
-"%PYEXE%" demo.py --wait %*
+"%PYEXE%" demo.py --wait --auto 10 %*
 if errorlevel 1 pause
 goto end
 :nopython

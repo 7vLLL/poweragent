@@ -58,8 +58,8 @@ def show_guide() -> None:
     print("=" * 66)
     print("  1) 先开始录屏：按 Win + Shift + S，点顶部工具栏最右边的录像图标，")
     print("     从这个窗口的左上角拖到右下角，松手即开始录制。")
-    print("  2) 点一下这个窗口让它回到前台，按回车，演示自动开始（约 2 分钟）。")
-    print("  3) 演示结束后点顶部工具栏的停止按钮，视频会自动保存。")
+    print("  2) 倒计时结束后演示自动开始，全程不用按键（约 2 分钟）。")
+    print("  3) 结束后点顶部工具栏的停止按钮，视频会自动保存。")
     print()
 
 
@@ -80,13 +80,22 @@ def main() -> int:
     p.add_argument("--no-llm", action="store_true", help="跳过模型段")
     p.add_argument("--fast", action="store_true", help="段间停顿 0.4 秒")
     p.add_argument("--wait", action="store_true", help="开始前与结束后各等一次回车（录屏用）")
+    p.add_argument("--auto", type=int, default=0, metavar="秒",
+                   help="与 --wait 同用：显示倒计时后自动开始，不需要按键")
     a = p.parse_args()
     if a.fast:
         PAUSE = 0.4
 
     if a.wait:
         show_guide()
-        wait_enter("  准备好后按回车开始 … ")
+        if a.auto > 0:
+            print(f"  现在去开录屏。{a.auto} 秒后自动开始，不用按任何键 …\n")
+            for i in range(a.auto, 0, -1):
+                print(f"    剩余 {i:>2} 秒", end="\r", flush=True)
+                time.sleep(1)
+            print(" " * 24, end="\r")
+        else:
+            wait_enter("  准备好后按回车开始 … ")
 
     codes: list[tuple[str, int, int]] = []
 

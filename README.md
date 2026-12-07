@@ -194,10 +194,12 @@ python -m poweragent ask "帮我做个从两节锂电池升到5V、1安的电源
 python demo.py            # 全流程：calc → validate → gen → 越界拒绝 → ask → cost
 python demo.py --no-gen   # 没装客户端时跳过生成段
 python demo.py --no-llm   # 没配模型凭证时跳过模型段
-python demo.py --wait     # 开始前/结束后各等一次回车，录屏时用（demo.bat 已内置）
+python demo.py --wait     # 开始前/结束后各等一次回车，录屏时用
+python demo.py --wait --auto 10   # 显示 10 秒倒计时后自动开始，零按键
 ```
 
-Windows 也可直接双击 `demo.bat`：它设好代码页与窗口尺寸后调用 `demo.py --wait`。
+Windows 也可直接双击 `开始演示.bat`（或 `demo.bat`）：它们设好代码页与窗口尺寸，
+按绝对路径找到 Python，再以 `--wait --auto 10` 启动，倒计时内正好完成开录屏与框选。
 每段先打印要执行的命令再原样输出结果，末尾汇总各段退出码（越界那段预期为 2）。
 生成段工程名默认 `DemoVideo`，已存在时自动改用 `DemoVideo2`，不覆盖任何已有工程。
 
