@@ -56,10 +56,14 @@ def show_guide() -> None:
     print("=" * 66)
     print("  录屏三步")
     print("=" * 66)
-    print("  1) 先开始录屏：按 Win + Shift + S，点顶部工具栏最右边的录像图标，")
-    print("     从这个窗口的左上角拖到右下角，松手即开始录制。")
-    print("  2) 倒计时结束后演示自动开始，全程不用按键（约 2 分钟）。")
-    print("  3) 结束后点顶部工具栏的停止按钮，视频会自动保存。")
+    print("  1) 按 Win + Shift + S，点工具栏最右边的录像图标，")
+    print("     把整个屏幕框进去（左上角拖到右下角）——")
+    print("     后面会自动用客户端打开电路，画面必须录到软件窗口。")
+    print("  2) 倒计时结束后自动开始，约 2 分钟，全程不用按键。")
+    print("  3) 结束后点工具栏的停止按钮，视频自动保存。")
+    print()
+    print("  生成那一步跑完，脚本会自动调客户端打开刚画好的工程，")
+    print("  窗口里出现原理图后再把客户端拖到屏幕右半边，和终端并排。")
     print()
 
 
@@ -82,6 +86,8 @@ def main() -> int:
     p.add_argument("--wait", action="store_true", help="开始前与结束后各等一次回车（录屏用）")
     p.add_argument("--auto", type=int, default=0, metavar="秒",
                    help="与 --wait 同用：显示倒计时后自动开始，不需要按键")
+    p.add_argument("--open", action="store_true",
+                   help="生成后用嘉立创EDA 客户端打开该工程（录屏时要拍到软件画面）")
     a = p.parse_args()
     if a.fast:
         PAUSE = 0.4
@@ -113,13 +119,27 @@ def main() -> int:
             name = "DemoVideo2"
             print(f"\n提示：客户端里已有 DemoVideo，本次改用 {name}")
         say(f"核心一步：真的画进 .eprj3，建工程 → 放器件 → 连线 → 保存 → DRC。工程名 {name}。")
-        codes.append(
-            (
-                "gen",
-                run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", name]),
-                0,
-            )
-        )
+        gen_code = run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", name])
+        codes.append(("gen", gen_code, 0))
+
+        if a.open and gen_code == 0:
+            ep = os.path.join(projects_dir(), name, name + ".eprj3")
+            if os.path.exists(ep):
+                say(f"用嘉立创EDA 客户端打开 {name}.eprj3 —— 接下来画面里应该出现原理图。")
+                try:
+                    subprocess.Popen(
+                        ["lceda-pro", "open", "--path", ep],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                except FileNotFoundError:
+                    print("  未找到 lceda-pro，跳过自动打开；工程仍在 " + os.path.dirname(ep))
+                    time.sleep(PAUSE)
+                else:
+                    time.sleep(14)
+                time.sleep(2)
+                print("\n  提示：把客户端窗口拖到屏幕右半边、终端放左半边，")
+                print("  这样镜头里既有命令输出，也有软件里的原理图。\n")
+                time.sleep(PAUSE)
 
         say("反例：30V 输入 4A 输出超出这颗芯片额定，程序直接拒绝，不给超规格电路。")
         codes.append(
