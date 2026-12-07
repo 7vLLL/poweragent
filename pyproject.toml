@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "poweragent"
 version = "0.1.0"
-description = "从电源需求生成可编辑的嘉立创EDA 工程，含参数计算与三层自检"
+description = "从电源需求生成可编辑的嘉立创EDA 工程，含参数计算与四层自检"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

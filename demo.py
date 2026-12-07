@@ -1,0 +1,130 @@
+#!/usr/bin/env python
+"""一键演示：按录屏分镜顺序跑完 calc / validate / gen / ask / cost。
+
+用法：
+    python demo.py              # 全流程（含真实生成，需要已安装嘉立创EDA 专业版）
+    python demo.py --no-gen     # 跳过生成段（没装客户端时用）
+    python demo.py --no-llm     # 跳过模型段（没配凭证时用）
+    python demo.py --fast       # 段间停顿缩短到 0.4 秒
+
+设计说明：
+- 只调用 `python -m poweragent`，不复制任何计算逻辑，避免演示结果与真实命令不一致；
+- 每段先打印将要执行的命令，再原样输出结果，录屏时观众能看清输入；
+- 某段失败不中断后续，末尾给出各段退出码汇总；「越界需求」一段本来就该返回 2，不计为失败；
+- 生成段会写一个工程到客户端 projects 目录，脚本不删除任何已有工程。
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+PAUSE = 1.2
+
+
+def projects_dir() -> str:
+    """与 poweragent/builder.py 保持一致：客户端工程默认根目录。"""
+    return os.path.join(os.path.expanduser("~"), "Documents", "LCEDA-Pro", "projects")
+
+
+def rule(title: str) -> None:
+    print()
+    print("=" * 66)
+    print(f"  {title}")
+    print("=" * 66)
+    sys.stdout.flush()
+
+
+def say(text: str) -> None:
+    print(f"\n> {text}")
+    sys.stdout.flush()
+    time.sleep(PAUSE)
+
+
+def run(args: list[str], expect: int = 0) -> int:
+    rule("python -m poweragent " + " ".join(args))
+    code = subprocess.call([sys.executable, "-m", "poweragent", *args], cwd=ROOT)
+    mark = "符合预期" if code == expect else f"与预期不符（预期 {expect}）"
+    print(f"\n[退出码 {code} · {mark}]")
+    sys.stdout.flush()
+    time.sleep(PAUSE)
+    return code
+
+
+def main() -> int:
+    global PAUSE
+    p = argparse.ArgumentParser(description="poweragent 一键演示")
+    p.add_argument("--no-gen", action="store_true", help="跳过生成段")
+    p.add_argument("--no-llm", action="store_true", help="跳过模型段")
+    p.add_argument("--fast", action="store_true", help="段间停顿 0.4 秒")
+    a = p.parse_args()
+    if a.fast:
+        PAUSE = 0.4
+
+    codes: list[tuple[str, int, int]] = []
+
+    say("一句话需求 → 一个能直接改、能直接 DRC 的嘉立创EDA 工程。先算参数。")
+    codes.append(("calc", run(["calc", "--vin", "12", "--vout", "3.3", "--iout", "2"]), 0))
+
+    say("同一组规格，先校器件与网络：分压实算 3.33V，误差 1.1%。")
+    codes.append(
+        ("validate", run(["validate", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2"]), 0)
+    )
+
+    if not a.no_gen:
+        name = "DemoVideo"
+        if os.path.isdir(os.path.join(projects_dir(), name)):
+            name = "DemoVideo2"
+            print(f"\n提示：客户端里已有 DemoVideo，本次改用 {name}")
+        say(f"核心一步：真的画进 .eprj3，建工程 → 放器件 → 连线 → 保存 → DRC。工程名 {name}。")
+        codes.append(
+            (
+                "gen",
+                run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", name]),
+                0,
+            )
+        )
+
+        say("反例：30V 输入 4A 输出超出这颗芯片额定，程序直接拒绝，不给超规格电路。")
+        codes.append(
+            (
+                "gen-越界",
+                run(
+                    ["gen", "--topology", "buck", "--vin", "30", "--vout", "3.3", "--iout", "4", "--project", "BadCase"],
+                    expect=2,
+                ),
+                2,
+            )
+        )
+
+    if not a.no_llm:
+        say("模糊需求才交给模型：规则判不出输入电压，模型解析并打印自己的假设。")
+        codes.append(
+            (
+                "ask",
+                run(["ask", "帮我做个从两节锂电池升到5V、1安的电源", "--explain"]),
+                0,
+            )
+        )
+
+    say("花费账本：一次「解析 + 说明」千余 token，硬上限 20 元，重复请求走缓存。")
+    codes.append(("cost", run(["cost"]), 0))
+
+    rule("各段退出码")
+    bad = 0
+    for label, got, want in codes:
+        ok = "OK" if got == want else "NG"
+        if got != want:
+            bad += 1
+        print(f"  {label:<10} 退出码 {got}（预期 {want}） {ok}")
+    print()
+    print("仓库：https://github.com/7vLLL/poweragent")
+    print("测试：python -m unittest discover -s poweragent/tests   # 233 项")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
