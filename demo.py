@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""一键演示：按录屏分镜顺序跑完 calc / validate / gen / ask / cost。
+"""一键演示：按录屏分镜顺序跑完 calc / validate / gen / ask。
 
 用法：
     python demo.py              # 全流程（含真实生成，需要已安装嘉立创EDA 专业版）
@@ -53,7 +53,7 @@ def wait_enter(prompt: str) -> None:
 
 
 def show_guide() -> None:
-    """启动画面：项目标识、处理链路、本次将执行的六段。"""
+    """启动画面：项目标识、处理链路、本次将执行的五段。"""
     print()
     print("=" * 72)
     print("  poweragent  v0.1.0    power-supply design agent")
@@ -69,7 +69,6 @@ def show_guide() -> None:
     print("  [3] gen        工程生成    Buck，18 条引线，四层自检，DRC 0 违例")
     print("  [4] gen        负例        30 V / 4 A 超出主控额定，拒绝生成")
     print("  [5] ask        模型链路    模糊需求解析 + 设计说明（规则判不出才调用）")
-    print("  [6] cost       花费账本    20 元硬上限，重复请求走缓存不计费")
     print("-" * 72)
     print("  生成段结束后自动调客户端打开该工程，可在软件里查看原理图与 DRC")
     print()
@@ -179,9 +178,6 @@ def main() -> int:
                 0,
             )
         )
-
-    say("花费账本：一次「解析 + 说明」千余 token，硬上限 20 元，重复请求走缓存。")
-    codes.append(("cost", run(["cost"]), 0))
 
     rule("各段退出码")
     bad = 0

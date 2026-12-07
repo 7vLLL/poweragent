@@ -191,7 +191,7 @@ python -m poweragent ask "帮我做个从两节锂电池升到5V、1安的电源
 ## 一键演示（录屏用）
 
 ```bash
-python demo.py            # 全流程：calc → validate → gen → 越界拒绝 → ask → cost
+python demo.py            # 全流程：calc → validate → gen → 越界拒绝 → ask
 python demo.py --no-gen   # 没装客户端时跳过生成段
 python demo.py --no-llm   # 没配模型凭证时跳过模型段
 python demo.py --wait     # 打印启动画面后等回车，再逐段执行
@@ -200,7 +200,7 @@ python demo.py --auto 10  # 与 --wait 同用：倒计时后自动开始，不�
 ```
 
 Windows 也可直接双击 `开始演示.bat`（或 `demo.bat`）：它们设好代码页与窗口尺寸，
-按绝对路径找到 Python，以 `--wait --open` 启动——画面显示项目标识、处理链路与本次六段，
+按绝对路径找到 Python，以 `--wait --open` 启动——画面显示项目标识、处理链路与本次五段，
 按回车开跑，生成完客户端窗口自动加载刚画好的工程。
 每段先打印要执行的命令再原样输出结果，末尾汇总各段退出码（越界那段预期为 2）。
 生成段工程名默认 `DemoVideo`，已存在时自动改用 `DemoVideo2`，不覆盖任何已有工程。
