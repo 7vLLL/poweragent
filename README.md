@@ -90,6 +90,9 @@ python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project 
   DRC 只保证连接正确，不保证器件选型满足裕量要求。
 - 引脚朝向仅支持 0/180（左右引出）。实测本器件库全部引脚均为此两种；
   遇到其它朝向会在生成时报错，而不是画一条穿进器件本体的线。
+- **headless 会话不会自动退出**：每次 `gen` 启动的客户端实例在生成结束后仍驻留（每个约 500 MB）。
+  工程内容不受影响，但连续跑十几次会看到十几个 `lceda-pro` 进程，需要在任务管理器里手动结束。
+  客户端未公开 close 接口，暂未做自动回收。
 - **主控芯片的额定值会校验**（输入电压范围、输出电流上限），超范围直接拒绝生成；
   但被动件（电感饱和电流、电容 ESR、二极管耐压）取不到参数，无法校验。
 - **工程名不能重复**：客户端对同名工程是静默失败（`createProject` 返回空），
@@ -225,6 +228,19 @@ python -m poweragent calc --vin 12 --vout 3.3 --iout -1
 | `ldo` | AMS1117-3.3 | 3 | 3 | 8 | 规格 ✓ / 几何 ✓ / DRC 0 |
 | `buck` | TPS54302 | 7 | 6 | 18 | 规格 ✓ / 几何 ✓ / DRC 0 |
 | `boost` | MT3608 + SS34 | 8 | 5 | 19 | 规格 ✓ / 几何 ✓ / DRC 0（NC 脚按设计意图过滤） |
+
+## 生成物核验（客户端里长什么样）
+
+`gen` 不是拼字符串写文件：它启动 `lceda-pro open --headless`，用 `invoke --ext-uuid eda` 调用客户端的
+`dmt_Project.createProject` / `lib_Device.search` / `sch_PrimitiveComponent.create` /
+`sch_PrimitiveWire.create` / `sch_Drc.check` / `sch_Document.save`，最后由**客户端自己**写盘成
+`.eprj3` 文件夹工程。生成完可以用客户端直接打开，继续改、继续跑 DRC、继续导出制造文件。
+
+- 原理图实拍：[`docs/proof/原理图核验.html`](docs/proof/原理图核验.html) —— 用客户端导出接口
+  `sch_ManufactureData.getSvgFile()` 直接产出，原始文件 `docs/proof/schematic-buck.svg`（85 KB）
+- 工程位置：`%USERPROFILE%\Documents\LCEDA-Pro\projects\ProofReal`
+- `.esch2` 里有 8 个 `COMPONENT`、18 条 `WIRE`、370 条 `ATTR`；18 条 `WIRE` **各挂 1 个** `NET` 属性
+  （VIN 3 / SW 3 / BOOT 2 / VOUT 3 / FB 3 / GND 4），对应「短线加网络名」而不是长线互连合并
 
 ## 设计原则
 
