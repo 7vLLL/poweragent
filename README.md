@@ -26,18 +26,18 @@
 | `poweragent/builder.py` | 把设计规格画成 `.eprj3` 工程，含四层自检 | 45 项 |
 | `poweragent/devices.py` | 器件表、按值选型、主控额定校验（含三类拓扑模板的用例） | 52 项 |
 | `poweragent/circuits.py` | LDO / Buck / Boost 三类拓扑的连接模板 | 同上 |
-| `poweragent/llm.py` | 模型客户端：兼容协议、重试、密钥脱敏、`.env` 读取、预算与缓存 | 30 项 |
+| `poweragent/llm.py` | 模型客户端：兼容协议、多厂商预设、重试、密钥脱敏、`.env` 读取、预算与缓存 | 35 项 |
 | `poweragent/nlu.py` | 需求解析：规则优先，模型兜底，字段本地校验 | 23 项 |
-| `poweragent/plan.py` | 需求→拓扑→电路编排，设计说明与「自造数字」检测 | 11 项 |
+| `poweragent/plan.py` | 需求→拓扑→电路编排，设计说明与「自造数字」检测 | 14 项 |
 | `poweragent/report.py` | Markdown 报告：数字来自代码，模型文字单列 | 7 项 |
 | `poweragent/cli.py` | 命令行（`calc` / `validate` / `gen` / `ask`） | 11 项 |
 | `poweragent/tests/test_sweep.py` | 工况扫描：336 组合只允许可读拒绝或成功自洽 | 4 项 |
 
-合计 **225 项**，全绿。
+合计 **233 项**，全绿。
 
 **参赛材料**：[`验收表.md`](验收表.md)（25 项验收与未达项）·
 [`docs/模型验证记录.md`](docs/模型验证记录.md)（厂商、模型、命令、预期结果）·
-[`docs/报名填报单.md`](docs/报名填报单.md)（报名四项可粘贴文本）
+[`docs/提交填报单.md`](docs/提交填报单.md)（提交作品各字段的可粘贴文本与演示视频分镜）
 
 **三类拓扑端到端跑通，DRC 全部 0 违例**
 
@@ -58,12 +58,25 @@ python -m poweragent validate --topology buck --vin 12 --vout 3.3 --iout 2
 python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project Demo
 ```
 
+**模型接入（多厂商已实测）**
+
+经由同一个网关（阿里云百炼 MaaS，OpenAI 兼容协议）调用，同一组两个样例（模糊需求解析 + 设计说明）
+两项都通过才计入。平台相同、模型厂商不同，这一点如实披露：
+
+| 厂商 | 模型（网关 ID） | 需求解析 | 设计说明 |
+|---|---|---|---|
+| DeepSeek | `deepseek-v4.1-flash` | 通过 | 通过 |
+| 阿里云通义千问 | `qwen4-35b-a3b` | 通过 | 通过 |
+| 月之暗面 Kimi | `kimi-k3.1-pro` | 通过 | 通过 |
+
+单家复现：`python -m poweragent ask "帮我做个从两节锂电池升到5V、1安的电源" --model kimi-k3.1-pro --explain`。
+逐家的模型版本、命令与预期结果见 [`docs/模型验证记录.md`](docs/模型验证记录.md)，其中也列出了未计入的
+三家（智谱推理预算不足、阶跃与 MiniMax 当前账号未开通）及原因。
+
 **未实现**
 
 - 多方案权衡（成本 / 效率 / 体积三选）
 - 电气连通性推导（目前靠网络名隐式连通，未推导真实网表）
-- 多厂商实测：目前只实测了一条网关（阿里云百炼 MaaS + `deepseek-v4.1-flash`），
-  其余厂商的配置写在文档里但未逐一跑通
 
 **已知限制（如实声明，不掩饰）**
 
@@ -171,14 +184,14 @@ python -m poweragent ask "输入12V 输出3.3V 2A" --no-llm
 python -m poweragent ask "帮我做个从两节锂电池升到5V、1安的电源" --explain --report plan.md
 ```
 
-## 四个可运行案例
+## 六个可运行案例
 
 | # | 命令 | 预期结果 | 需要客户端 |
 |---|---|---|---|
 | 1 | `python -m poweragent calc --vin 12 --vout 3.3 --iout 2` | 判定为 `buck`，占空比 0.3235（含效率估算）/ 0.2750（理想）、电感 7.97 µH、饱和电流要求 ≥ 2.990 A、输出电容 4.55 µF、反馈分压 Rtop 31250 Ω | 否 |
 | 2 | `python -m poweragent validate --topology buck` | `器件：7 个，网络：6 个`，`反馈分压：上臂 31600 Ω / 下臂 10000 Ω → 实际 3.33 V（目标 3.30 V，误差 1.1%）`，`校验通过` | 否 |
 | 3 | `python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project Demo` | `引线：18 条`、`几何自检：通过`、`DRC：0 违例`，退出码 0；器件按计算结果选择（上臂 31.6k、下臂 10k、电感 10µH、输出电容 4.7µF） | 是 |
-| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 225 tests ... OK` | 否 |
+| 4 | `python -m unittest discover -s poweragent/tests` | `Ran 233 tests ... OK` | 否 |
 | 5 | `python -m poweragent ask "输入12V 输出3.3V 2A" --no-llm` | 打印 `需求：输入 12V → 输出 3.3V / 2A（规则解析）`、拓扑 `buck`、`上臂 31600 Ω … 实际 3.33 V（误差 1.1%）`、电感 10µH、输出电容 4.7µF，退出码 0 | 否 |
 | 6 | `python -m poweragent ask "3.7-4.2V 升压到5V 1A" --explain --report plan.md` | 额外打印一段模型生成的设计说明，并写出 `plan.md`（含第 7 节与限制声明） | 需模型凭证 |
 
@@ -233,10 +246,11 @@ poweragent/
 │   ├── plan.py             # 编排与设计说明
 │   ├── report.py           # Markdown 报告
 │   ├── cli.py              # 命令行入口
-│   └── tests/              # 225 项单元测试
+│   └── tests/              # 233 项单元测试
 ├── docs/
 │   ├── 立项方案.md
-│   ├── 报名填报单.md      # 报名四项的可粘贴文本
+│   ├── 报名填报单.md      # 报名阶段存档
+│   ├── 提交填报单.md      # 提交阶段：字段文本 + 视频分镜
 │   ├── 模型验证记录.md    # 厂商/模型/命令/预期结果（赛事要求）
 │   ├── 技术验证报告.md
 │   └── 示例报告.md
