@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -52,18 +53,25 @@ def wait_enter(prompt: str) -> None:
 
 
 def show_guide() -> None:
+    """启动画面：项目标识、处理链路、本次将执行的六段。"""
     print()
-    print("=" * 66)
-    print("  录屏三步")
-    print("=" * 66)
-    print("  1) 按 Win + Shift + S，点工具栏最右边的录像图标，")
-    print("     把整个屏幕框进去（左上角拖到右下角）——")
-    print("     后面会自动用客户端打开电路，画面必须录到软件窗口。")
-    print("  2) 倒计时结束后自动开始，约 2 分钟，全程不用按键。")
-    print("  3) 结束后点工具栏的停止按钮，视频自动保存。")
-    print()
-    print("  生成那一步跑完，脚本会自动调客户端打开刚画好的工程，")
-    print("  窗口里出现原理图后再把客户端拖到屏幕右半边，和终端并排。")
+    print("=" * 72)
+    print("  poweragent  v0.1.0    power-supply design agent")
+    print("  #嘉立创EDA AI生态热身赛 · AI Agent 赛道")
+    print("=" * 72)
+    print("  pipeline   requirement -> topology -> params -> bom -> .eprj3 -> sch_drc")
+    print("  policy     rules first, model as fallback, every number recomputable")
+    print("  backend    lceda-pro CLI  (dmt_Project / sch_PrimitiveWire / sch_Drc)")
+    print(f"  runtime    Python {platform.python_version()}  |  target JLCEDA Pro 4.1.78")
+    print("-" * 72)
+    print("  [1] calc       参数计算    12 V -> 3.3 V / 2 A，占空比 / 电感 / 分压")
+    print("  [2] validate   规格校验    器件 7 · 网络 6 · 分压回算误差 1.1%")
+    print("  [3] gen        工程生成    Buck，18 条引线，四层自检，DRC 0 违例")
+    print("  [4] gen        负例        30 V / 4 A 超出主控额定，拒绝生成")
+    print("  [5] ask        模型链路    模糊需求解析 + 设计说明（规则判不出才调用）")
+    print("  [6] cost       花费账本    20 元硬上限，重复请求走缓存不计费")
+    print("-" * 72)
+    print("  生成段结束后自动调客户端打开该工程，可在软件里查看原理图与 DRC")
     print()
 
 
@@ -95,13 +103,13 @@ def main() -> int:
     if a.wait:
         show_guide()
         if a.auto > 0:
-            print(f"  现在去开录屏。{a.auto} 秒后自动开始，不用按任何键 …\n")
+            print(f"  倒计时 {a.auto} 秒后自动开始 …\n")
             for i in range(a.auto, 0, -1):
                 print(f"    剩余 {i:>2} 秒", end="\r", flush=True)
                 time.sleep(1)
             print(" " * 24, end="\r")
         else:
-            wait_enter("  准备好后按回车开始 … ")
+            wait_enter("  按回车执行 > ")
 
     codes: list[tuple[str, int, int]] = []
 
@@ -119,6 +127,15 @@ def main() -> int:
             name = "DemoVideo2"
             print(f"\n提示：客户端里已有 DemoVideo，本次改用 {name}")
         say(f"核心一步：真的画进 .eprj3，建工程 → 放器件 → 连线 → 保存 → DRC。工程名 {name}。")
+        print('  -> eda.dmt_Project.createProject("%s")' % name)
+        print('  -> eda.lib_Device.search("TPS54302DDCR_C316459")')
+        print("  -> eda.sch_PrimitiveComponent.create(...)   x 7")
+        print("  -> eda.sch_PrimitiveWire.create(...)        x 18")
+        print("  -> eda.sch_Drc.check(true, false, true)")
+        print("  -> eda.sch_Document.save()")
+        print()
+        sys.stdout.flush()
+        time.sleep(PAUSE)
         gen_code = run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", name])
         codes.append(("gen", gen_code, 0))
 
@@ -174,13 +191,14 @@ def main() -> int:
             bad += 1
         print(f"  {label:<10} 退出码 {got}（预期 {want}） {ok}")
     print()
-    print("仓库：https://github.com/7vLLL/poweragent")
-    print("测试：python -m unittest discover -s poweragent/tests   # 233 项")
+    print("  repo    https://github.com/7vLLL/poweragent")
+    print("  tests   python -m unittest discover -s poweragent/tests   # 233 项")
+    print("  docs    docs/提交填报单.md · docs/模型验证记录.md · 验收表.md")
+    print("  output  %USERPROFILE%\\Documents\\LCEDA-Pro\\projects")
 
     if a.wait:
         print()
-        print("  停止录屏：点屏幕顶部工具栏的停止按钮（方块图标），视频会自动保存。")
-        wait_enter("  按回车关闭窗口 … ")
+        wait_enter("  按回车关闭窗口 > ")
     return 1 if bad else 0
 
 
