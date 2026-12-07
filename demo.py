@@ -44,6 +44,25 @@ def say(text: str) -> None:
     time.sleep(PAUSE)
 
 
+def wait_enter(prompt: str) -> None:
+    try:
+        input(prompt)
+    except EOFError:
+        pass
+
+
+def show_guide() -> None:
+    print()
+    print("=" * 66)
+    print("  录屏三步")
+    print("=" * 66)
+    print("  1) 先开始录屏：按 Win + Shift + S，点顶部工具栏最右边的录像图标，")
+    print("     从这个窗口的左上角拖到右下角，松手即开始录制。")
+    print("  2) 点一下这个窗口让它回到前台，按回车，演示自动开始（约 2 分钟）。")
+    print("  3) 演示结束后点顶部工具栏的停止按钮，视频会自动保存。")
+    print()
+
+
 def run(args: list[str], expect: int = 0) -> int:
     rule("python -m poweragent " + " ".join(args))
     code = subprocess.call([sys.executable, "-m", "poweragent", *args], cwd=ROOT)
@@ -60,9 +79,14 @@ def main() -> int:
     p.add_argument("--no-gen", action="store_true", help="跳过生成段")
     p.add_argument("--no-llm", action="store_true", help="跳过模型段")
     p.add_argument("--fast", action="store_true", help="段间停顿 0.4 秒")
+    p.add_argument("--wait", action="store_true", help="开始前与结束后各等一次回车（录屏用）")
     a = p.parse_args()
     if a.fast:
         PAUSE = 0.4
+
+    if a.wait:
+        show_guide()
+        wait_enter("  准备好后按回车开始 … ")
 
     codes: list[tuple[str, int, int]] = []
 
@@ -123,6 +147,11 @@ def main() -> int:
     print()
     print("仓库：https://github.com/7vLLL/poweragent")
     print("测试：python -m unittest discover -s poweragent/tests   # 233 项")
+
+    if a.wait:
+        print()
+        print("  停止录屏：点屏幕顶部工具栏的停止按钮（方块图标），视频会自动保存。")
+        wait_enter("  按回车关闭窗口 … ")
     return 1 if bad else 0
 
 
