@@ -127,7 +127,9 @@ const SPEC = __SPEC__;
 const r = { steps: [], pins: {}, errors: [] };
 const wait = (ms) => new Promise(s => setTimeout(s, ms));
 
-let proj = await eda.dmt_Project.createProject(SPEC.project, SPEC.project.toLowerCase());
+const projName = String(SPEC.project);
+let proj = await eda.dmt_Project.createProject(projName, projName.toLowerCase());
+r.steps.push('createProject ret=' + typeof proj);
 // 实测：同名工程已存在时 createProject 不抛错、直接返回空，随后 openProject 失败、
 // 页面列表为空、全部器件放不上去——最终报一堆误导性的「引脚找不到」。
 // 这里先判空并给出真正原因，避免下游连锁误报。
@@ -382,72 +384,88 @@ def render_js(spec: Spec) -> str:
 
 
 def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, Any]:
-    """执行生成。
+    """执行生成：先起 headless 会话，再把整段脚本直传给 invoke。
 
-    启动会话与 invoke 必须在同一条命令里完成——实测跨命令会话必失效，
-    所以这里用 shell 一条命令串联，而不是分两次 subprocess 调用。
+    两个必须这样做的地方（实测）：
+    1. `--code` 用 subprocess 直接传参，不经 shell 的 $(cat 文件)。
+       脚本约 10 KB 时，经 shell 传参会静默失效——createProject 返回 undefined，
+       看起来像「同名工程已存在」，实际是脚本没被完整接收。
+    2. 会话起来后要等约 2.5 秒再调用。工作区没就绪时 createProject 同样返回 undefined。
     """
     problems = spec.validate()
     if problems:
         return {"ok": False, "stage": "validate", "problems": problems}
 
     js = render_js(spec)
-    # 写到项目目录而不是系统临时目录：Windows 的 %TEMP% 路径带反斜杠与用户名，
-    # 在 bash 里 cat 时容易出问题（表现为 --code 收到空串或半截内容）
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    js_path = os.path.join(base, "_gen_run.js")
-    with open(js_path, "w", encoding="utf-8") as fh:
-        fh.write(js)
-    drv = base[0].lower()
-    js_bash = "/" + drv + base[2:].replace("\\", "/") + "/_gen_run.js"
+    env = {**os.environ, "NODE_OPTIONS": ""}
 
-    try:
-        # 会话 id 从启动输出里取，随后立即在同一 shell 内 invoke
-        cmd = (
-            f'S=$( {shquote(lceda)} open --headless true 2>/dev/null '
-            f'| grep -v node_bindings '
-            f'| python -c "import sys,json;print(json.loads(sys.stdin.read())[\'value\'][\'sessionId\'])" ) '
-            f'&& sleep 3 && {shquote(lceda)} invoke --session "$S" --ext-uuid eda --code "$(cat {js_bash})" '
-            f'2>&1 | grep -v node_bindings | head -c 200000'
-        )
-        for attempt in (1, 2):
-            try:
-                out = subprocess.run(["bash", "-lc", cmd], capture_output=True,
-                                     text=True, encoding="utf-8", errors="replace",
-                                     timeout=timeout, env={**os.environ, "NODE_OPTIONS": ""})
-            except subprocess.TimeoutExpired:
-                return {"ok": False, "stage": "timeout",
-                        "hint": f"生成超时（{timeout}s）；客户端可能未响应或会话失效"}
-            except FileNotFoundError:
-                return {"ok": False, "stage": "env",
-                        "hint": f"找不到命令 {lceda}；请确认嘉立创EDA CLI 已安装并在 PATH 中"}
-            except OSError as exc:
-                return {"ok": False, "stage": "env", "hint": f"执行失败：{exc}"}
-            raw = (out.stdout or "").strip()
-            if not raw:
-                return {"ok": False, "stage": "run", "stderr": (out.stderr or "")[-800:]}
-            if "SESSION_NOT_FOUND" in raw or "session not found" in raw.lower():
-                return {"ok": False, "stage": "session",
-                        "hint": "客户端会话已失效（headless 会话存活仅几十秒，不能跨命令）；请重试一次"}
-            if len(raw) >= 200000:
-                return {"ok": False, "stage": "truncated",
-                        "hint": "输出超过 200KB 被截断，无法解析；请检查是否放置了过多器件"}
-            parsed = extract_json(raw)
-            if parsed is None:
-                return {"ok": False, "stage": "parse", "raw": raw[-800:]}
-            # invoke 层拒绝（形如 {"ok":false,"error":{"code":...,"message":...}}）：
-            # 脚本还没开始执行，工程没建，重试一次是安全的；连续两次失败则给出可读原因。
-            err = parsed.get("error")
-            if parsed.get("ok") is False and isinstance(err, dict):
-                if attempt == 1:
-                    time.sleep(2.0)
-                    continue
-                return {"ok": False, "stage": "invoke",
-                        "hint": f"客户端拒绝了调用：{err.get('code')} — {err.get('message')}"}
-            return parsed
-        return {"ok": False, "stage": "invoke", "hint": "客户端连续两次拒绝调用"}
-    finally:
-        os.unlink(js_path)
+    def once() -> Any:
+        try:
+            o = subprocess.run([lceda, "open", "--headless", "true"],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=90, env=env)
+        except FileNotFoundError:
+            return {"ok": False, "stage": "env",
+                    "hint": f"找不到命令 {lceda}；请确认嘉立创EDA CLI 已安装并在 PATH 中"}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "stage": "timeout", "hint": "客户端 90 秒内没有启动"}
+        except OSError as exc:
+            return {"ok": False, "stage": "env", "hint": f"执行失败：{exc}"}
+        raw0 = "\n".join(l for l in (o.stdout or "").splitlines() if "node_bindings" not in l)
+        sess = extract_session(raw0)
+        if not sess:
+            return {"ok": False, "stage": "session",
+                    "hint": "取不到 sessionId：" + raw0[-200:]}
+        time.sleep(2.5)
+        try:
+            return subprocess.run(
+                [lceda, "invoke", "--session", sess, "--ext-uuid", "eda", "--code", js],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout, env=env)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "stage": "timeout",
+                    "hint": f"生成超时（{timeout}s）；客户端可能未响应"}
+        except OSError as exc:
+            return {"ok": False, "stage": "env", "hint": f"执行失败：{exc}"}
+
+    for attempt in (1, 2):
+        out = once()
+        if isinstance(out, dict):
+            return out
+        raw = "\n".join(l for l in (out.stdout or "").splitlines()
+                        if "node_bindings" not in l).strip()
+        if not raw:
+            return {"ok": False, "stage": "run", "stderr": (out.stderr or "")[-800:]}
+        if "SESSION_NOT_FOUND" in raw or "session not found" in raw.lower():
+            return {"ok": False, "stage": "session",
+                    "hint": "客户端会话已失效；请重试一次"}
+        if len(raw) >= 200000:
+            return {"ok": False, "stage": "truncated",
+                    "hint": "输出超过 200KB 被截断，无法解析"}
+        parsed = extract_json(raw)
+        if parsed is None:
+            return {"ok": False, "stage": "parse", "raw": raw[-800:]}
+        err = parsed.get("error")
+        if parsed.get("ok") is False and isinstance(err, dict):
+            if attempt == 1:
+                time.sleep(2.0)
+                continue
+            return {"ok": False, "stage": "invoke",
+                    "hint": f"客户端拒绝了调用：{err.get('code')} — {err.get('message')}"}
+        return parsed
+    return {"ok": False, "stage": "invoke", "hint": "客户端连续两次拒绝调用"}
+
+
+def extract_session(raw: str) -> Optional[str]:
+    """从 open 的输出里取 sessionId。"""
+    obj = extract_json(raw)
+    if isinstance(obj, dict):
+        v = obj.get("value")
+        if isinstance(v, dict):
+            sid = v.get("sessionId")
+            if isinstance(sid, str) and sid:
+                return sid
+    return None
 
 
 def extract_json(raw: str) -> Optional[dict]:
