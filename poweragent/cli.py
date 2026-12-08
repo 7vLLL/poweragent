@@ -15,7 +15,7 @@ import json
 import sys
 
 from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
-from .circuits import boost_5v, buck_adj, ldo_3v3
+from .circuits import boost_5v, buck_adj, ldo_3v3, power_board
 from .devices import DEVICES, check_pins_against_live
 from .llm import Budget, LLMError, from_env
 from .nlu import RequirementError, parse_requirement
@@ -63,7 +63,7 @@ def _print_calc(args: argparse.Namespace) -> int:
 
 
 def _print_validate(args: argparse.Namespace) -> int:
-    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
+    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
     spec = _build(builders[args.topology], args)
     problems = spec.validate()
     print(f"拓扑：{config_name(args.topology)}")
@@ -111,7 +111,7 @@ def _print_facts(spec) -> None:
 
 
 def config_name(topo: str) -> str:
-    return {"ldo": "LDO（AMS1117-3.3）", "buck": "Buck（TPS54302）",
+    return {"ldo": "LDO（AMS1117-3.3）", "buck": "Buck（TPS54302）", "board": "两级：Buck 5 V + LDO 3.3 V",
             "boost": "Boost（MT3608 + SS34）"}.get(topo, topo)
 
 
@@ -177,7 +177,7 @@ def _generate(spec, json_out: bool) -> int:
 
 
 def _print_gen(args: argparse.Namespace) -> int:
-    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v}
+    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
     spec = _build(builders[args.topology], args)
     problems = spec.validate()
     if problems:
@@ -317,13 +317,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=_print_calc)
 
     v = sub.add_parser("validate", help="只校验电路规格，不生成")
-    v.add_argument("--topology", choices=["ldo", "buck", "boost"], required=True)
+    v.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], required=True)
     v.add_argument("--project", default=None)
     _add_spec_args(v)
     v.set_defaults(func=_print_validate)
 
     g = sub.add_parser("gen", help="生成真实工程并自检（需要客户端）")
-    g.add_argument("--topology", choices=["ldo", "buck", "boost"], required=True)
+    g.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], required=True)
     g.add_argument("--project", default=None)
     _add_spec_args(g)
     g.add_argument("--json", action="store_true", help="额外输出机器可读结果")

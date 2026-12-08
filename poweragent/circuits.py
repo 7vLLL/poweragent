@@ -229,3 +229,53 @@ def boost_5v(project: str = "BoostGen", vin: float = 3.7, vout: float = 5.0,
     spec.facts = DesignFacts("boost", vout, real_vout, top_val, r_bot.value or 0.0,
                              err * 100, ind.value or 0.0, cout_total, r.notes)
     return spec
+
+def power_board(project: str = "PowerBoard", vin: float = 12.0,
+                vmid: float = 5.0, iout_ldo: float = 0.8) -> Spec:
+    """12 V 两级输出：Buck 出 5 V/2 A，再经 LDO 出 3.3 V/0.8 A。
+
+    分工的依据：开关级负责效率与大幅降压，线性级负责纹波与噪声。
+    Buck 的输出电容同时充当 LDO 的输入电容（同一个 5 V 节点），不重复放置。
+    """
+    iout_buck = 2.0
+    r = buck_calc(vin, vmid, iout_buck)
+    u = get("buck_3a")
+    _require_ratings(u, vin, iout_buck)
+    ldo = get("ldo_3v3_1a")
+    _require_ratings(ldo, vmid, iout_ldo)
+    check = ldo_check(vmid, 3.3, iout_ldo)
+    if not check.feasible:
+        raise ValueError("LDO 工况不可行：" + "；".join(check.notes or ["结温超限"]))
+
+    cin = nearest("cap", BULK_IN_CAP, at_least=True)
+    cout = nearest("cap", r.cout_f, at_least=True)
+    ind = nearest("ind", r.inductance_h, at_least=True)
+    cboot = nearest("cap", BOOT_CAP)
+    ldo_cout = nearest("cap", LDO_OUT_CAP, at_least=True)
+    r_bot = nearest("res", r.fb_bottom_ohm)
+    r_top, n_top, top_val, real_vmid, err = pick_divider(vmid, BUCK_VREF, r_bot.value)
+
+    parts = [
+        Part("U1", u.device, 500, 400),
+        Part("C1", cin.device, 250, 390),
+        Part("L1", ind.device, 330, 460),
+        Part("C2", cout.device, 230, 460),
+        Part("C3", cboot.device, 620, 470),
+        Part("R1", r_top.device, 700, 390),
+        Part("R2", r_bot.device, 700, 330),
+        Part("U2", ldo.device, 880, 470),
+        Part("C4", ldo_cout.device, 1000, 470),
+    ]
+    nets = [
+        Net("VIN", ["U1.VIN", "C1.2", "U1.EN"], links=[["U1.VIN", "C1.2"]]),
+        Net("SW", ["U1.SW", "L1.2", "C3.2"], links=[["U1.SW", "L1.2"]]),
+        Net("BOOT", ["U1.BOOT", "C3.1"], links=[["U1.BOOT", "C3.1"]]),
+        Net("VOUT5", ["L1.1", "C2.2", "R1.1", "U2.VIN"], links=[["L1.1", "C2.2"]]),
+        Net("FB", ["U1.FB", "R1.2", "R2.1"]),
+        Net("GND", ["U1.GND", "C1.1", "C2.1", "R2.2", "U2.GND", "C4.2"]),
+        Net("VOUT33", ["U2.VOUT", "C4.1"]),
+    ]
+    spec = Spec(project=project, parts=parts, nets=nets)
+    spec.facts = DesignFacts("board", vmid, real_vmid, top_val, r_bot.value or 0.0,
+                             err * 100, ind.value or 0.0, cout.value or 0.0, r.notes)
+    return spec

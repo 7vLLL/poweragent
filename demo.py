@@ -64,9 +64,9 @@ def show_guide() -> None:
     print("  backend    lceda-pro CLI  (dmt_Project / sch_PrimitiveWire / sch_Drc)")
     print(f"  runtime    Python {platform.python_version()}  |  target JLCEDA Pro 4.1.78")
     print("-" * 72)
-    print("  [1] calc       参数计算    12 V -> 3.3 V / 2 A，占空比 / 电感 / 分压")
-    print("  [2] validate   规格校验    器件 7 · 网络 6 · 分压回算误差 1.1%")
-    print("  [3] gen        工程生成    Buck，18 条引线，四层自检，DRC 0 违例")
+    print("  [1] calc       参数计算    12 V -> 5 V / 2 A，占空比 0.490 / 电感 9.72 uH")
+    print("  [2] validate   规格校验    分压 52.3k 配 10k → 4.98 V，误差 0.4%")
+    print("  [3] gen        工程生成    两级板 9 器件 16 引线，四层自检，DRC 0 违例")
     print("  [4] gen        负例        30 V / 4 A 超出主控额定，拒绝生成")
     print("  [5] ask        模型链路    模糊需求解析 + 设计说明（规则判不出才调用）")
     print("-" * 72)
@@ -113,11 +113,11 @@ def main() -> int:
     codes: list[tuple[str, int, int]] = []
 
     say("一句话需求 → 一个能直接改、能直接 DRC 的嘉立创EDA 工程。先算参数。")
-    codes.append(("calc", run(["calc", "--vin", "12", "--vout", "3.3", "--iout", "2"]), 0))
+    codes.append(("calc", run(["calc", "--vin", "12", "--vout", "5", "--iout", "2"]), 0))
 
-    say("同一组规格，先校器件与网络：分压实算 3.33V，误差 1.1%。")
+    say("先校器件与网络：分压按实际阻值回算 4.98 V，误差 0.4%。")
     codes.append(
-        ("validate", run(["validate", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2"]), 0)
+        ("validate", run(["validate", "--topology", "buck", "--vin", "12", "--vout", "5", "--iout", "2"]), 0)
     )
 
     if not a.no_gen:
@@ -128,23 +128,23 @@ def main() -> int:
             seq += 1
         if name != "DemoVideo":
             print(f"\n提示：客户端里已有 DemoVideo（可能还开着历史工程），本次改用 {name}")
-        say(f"核心一步：真的画进 .eprj3，建工程 → 放器件 → 连线 → 保存 → DRC。工程名 {name}。")
+        say(f"核心一步：两级板真的画进 .eprj3 —— Buck 到 5 V，再经 LDO 出 3.3 V。工程名 {name}。")
         print('  -> eda.dmt_Project.createProject("%s")' % name)
-        print('  -> eda.lib_Device.search("TPS54302DDCR_C316459")')
-        print("  -> eda.sch_PrimitiveComponent.create(...)   x 7")
-        print("  -> eda.sch_PrimitiveWire.create(...)        x 18")
+        print('  -> eda.lib_Device.search("TPS54302DDCR_C316459" / "AMS1117-3.3_C6186")')
+        print("  -> eda.sch_PrimitiveComponent.create(...)   x 9")
+        print("  -> eda.sch_PrimitiveWire.create(...)        x 16")
         print("  -> eda.sch_Drc.check(true, false, true)")
         print("  -> eda.sch_Document.save()")
         print()
         sys.stdout.flush()
         time.sleep(PAUSE)
-        gen_code = run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", name])
+        gen_code = run(["gen", "--topology", "board", "--vin", "12", "--project", name])
         if gen_code != 0:
             retry = name + "R"
             print(f"\n  !! 第三段失败（退出码 {gen_code}），改用 {retry} 自动重试一次 …\n")
             time.sleep(3)
             name = retry
-            gen_code = run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", retry])
+            gen_code = run(["gen", "--topology", "board", "--vin", "12", "--project", retry])
         if gen_code != 0:
             print("\n  !! 两次都没成功，本次不打开客户端。常见原因是客户端正忙或实例过多；")
             print("     结束掉多余的 lceda-pro 进程后重新双击脚本即可。\n")
