@@ -151,29 +151,31 @@ def buck_adj(project: str = "BuckGen", vin: float = 12.0, vout: float = 3.3,
     r_bot = nearest("res", r.fb_bottom_ohm)
     r_top, n_top, top_val, real_vout, err = pick_divider(vout, BUCK_VREF, r_bot.value)
 
+    # 布局按信号流排：输入电容与 VIN 同一水平线，电感在下方用折线接 SW 与输出电容，
+    # 自举电容挂在 BOOT 右侧，分压电阻排右上方。主干用实线（links），支路用网络名。
     parts = [
         Part("U1", u.device, 500, 400),
-        Part("C1", cin.device, 300, 500),
-        Part("C2", cout.device, 700, 500),
-        Part("L1", ind.device, 300, 300),
-        Part("C3", cboot.device, 300, 200),
+        Part("C1", cin.device, 250, 390),
+        Part("L1", ind.device, 330, 460),
+        Part("C2", cout.device, 230, 460),
+        Part("C3", cboot.device, 620, 470),
     ]
     for i in range(n_top):
-        parts.append(Part(f"R{i + 1}", r_top.device, 600 + i * 90, 300))
+        parts.append(Part(f"R{i + 1}", r_top.device, 700 + i * 120, 390))
     bot_des = f"R{n_top + 1}"
-    parts.append(Part(bot_des, r_bot.device, 600, 200))
+    parts.append(Part(bot_des, r_bot.device, 700, 330))
 
     nets = [
-        Net("VIN", ["U1.VIN", "C1.1", "U1.EN"]),
-        Net("SW", ["U1.SW", "L1.1", "C3.2"]),
-        Net("BOOT", ["U1.BOOT", "C3.1"]),
+        Net("VIN", ["U1.VIN", "C1.2", "U1.EN"], links=[["U1.VIN", "C1.2"]]),
+        Net("SW", ["U1.SW", "L1.2", "C3.2"], links=[["U1.SW", "L1.2"]]),
+        Net("BOOT", ["U1.BOOT", "C3.1"], links=[["U1.BOOT", "C3.1"]]),
         # 上臂第一颗接 VOUT；其余靠串联链往下走
-        Net("VOUT", ["L1.2", "C2.1", "R1.1"]),
+        Net("VOUT", ["L1.1", "C2.2", "R1.1"], links=[["L1.1", "C2.2"]]),
     ]
     nets.extend(_series_chain("R", n_top, "FBMID"))
     # FB 接最后一颗上臂的尾端与下臂顶端
     nets.append(Net("FB", ["U1.FB", f"R{n_top}.2", f"{bot_des}.1"]))
-    nets.append(Net("GND", ["U1.GND", "C1.2", "C2.2", f"{bot_des}.2"]))
+    nets.append(Net("GND", ["U1.GND", "C1.1", "C2.1", f"{bot_des}.2"]))
 
     spec = Spec(project=project, parts=parts, nets=nets)
     spec.facts = DesignFacts("buck", vout, real_vout, top_val, r_bot.value or 0.0,

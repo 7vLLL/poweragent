@@ -53,6 +53,9 @@ class Part:
 class Net:
     name: str
     pins: list[str] = field(default_factory=list)   # 形如 "U1.3"
+    # 需要画成实线的引脚对：[[a, b], ...]。两端会被一条直线（或 L 形折线）连起来，
+    # 这些引脚不再单独拉短桩。同一网络里没列进 links 的引脚仍按短桩 + 网络名处理。
+    links: list[list[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -187,7 +190,31 @@ await wait(1200);
 //    同名网络靠名字隐式连通，这样各网络图元独立，不会合并。
 const segs = [];
 for (const n of SPEC.nets) {
+  // 先画实线连接：两端都是引脚，走直角折线，视觉上就是电路图的连线
+  const linked = new Set();
+  for (const lk of (n.links || [])) {
+    const pa = r.pins[lk[0]], pb = r.pins[lk[1]];
+    const a = Array.isArray(pa) ? pa[0] : pa;
+    const b = Array.isArray(pb) ? pb[0] : pb;
+    if (!a || !b) { r.errors.push('link 引脚缺失: ' + lk.join('-')); continue; }
+    const pts = [];
+    if (Math.abs(a.y - b.y) < 0.6 || Math.abs(a.x - b.x) < 0.6) {
+      pts.push([a.x, a.y, b.x, b.y]);
+    } else {
+      pts.push([a.x, a.y, b.x, a.y]);
+      pts.push([b.x, a.y, b.x, b.y]);
+    }
+    try {
+      await eda.sch_PrimitiveWire.create(pts, n.name);
+      for (const s of pts) segs.push({ net: n.name, pin: lk[0], x1: s[0], y1: s[1], x2: s[2], y2: s[3], linked: true });
+      linked.add(lk[0]); linked.add(lk[1]);
+      r.steps.push('link ' + n.name + ' ' + lk.join('-'));
+    } catch (e) {
+      r.errors.push('连线失败 ' + n.name + ' ' + lk.join('-') + ': ' + e);
+    }
+  }
   for (const k of n.pins) {
+    if (linked.has(k)) continue;
     const raw = r.pins[k];
     if (!raw) { r.errors.push('引脚坐标缺失: ' + k); continue; }
     const list = Array.isArray(raw) ? raw : [raw];
@@ -236,7 +263,8 @@ for (const k in r.pins) {
 }
 for (const g of segs) {
   const hit = pinPts[key(g.x2, g.y2)];
-  if (hit && hit.split('.')[0] !== g.pin.split('.')[0]) {
+  // 实线连接的终点本来就落在目标引脚上，属设计意图；只对「短桩」查这个
+  if (hit && !g.linked && hit.split('.')[0] !== g.pin.split('.')[0]) {
     coll.push('引线终点落在其它器件引脚 ' + hit + '（网络 ' + g.net + '）');
   }
 }
@@ -273,7 +301,7 @@ def render_js(spec: Spec) -> str:
         "drc": spec.drc,
         "parts": [{"des": p.des, "device": p.device, "x": p.x, "y": p.y, "rot": p.rot}
                   for p in spec.parts],
-        "nets": [{"name": n.name, "pins": n.pins} for n in spec.nets],
+        "nets": [{"name": n.name, "pins": n.pins, "links": n.links} for n in spec.nets],
     }
     return _JS_TEMPLATE.replace("__SPEC__", json.dumps(payload, ensure_ascii=False))
 

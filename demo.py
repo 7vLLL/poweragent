@@ -139,6 +139,15 @@ def main() -> int:
         sys.stdout.flush()
         time.sleep(PAUSE)
         gen_code = run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", name])
+        if gen_code != 0:
+            retry = name + "R"
+            print(f"\n  !! 第三段失败（退出码 {gen_code}），改用 {retry} 自动重试一次 …\n")
+            time.sleep(3)
+            name = retry
+            gen_code = run(["gen", "--topology", "buck", "--vin", "12", "--vout", "3.3", "--iout", "2", "--project", retry])
+        if gen_code != 0:
+            print("\n  !! 两次都没成功，本次不打开客户端。常见原因是客户端正忙或实例过多；")
+            print("     结束掉多余的 lceda-pro 进程后重新双击脚本即可。\n")
         codes.append(("gen", gen_code, 0))
 
         if a.open and gen_code == 0:
