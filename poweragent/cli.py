@@ -48,6 +48,21 @@ def _print_calc(args: argparse.Namespace) -> int:
         print(f"反馈分压：Rtop {r.fb_top_ohm:.0f} Ω / Rbottom {r.fb_bottom_ohm:.0f} Ω")
         for n in r.notes:
             print(f"  提示：{n}")
+        if getattr(args, "sweep", False):
+            from .circuits import sweep_buck
+            rows = sweep_buck(args.vin, args.vout, args.iout)
+            print()
+            print("开关频率扫描（同一组规格，看电感能否落到标准档）")
+            print(f"{'fsw':>7} | {'L需求':>8} | {'选用':>7} | {'Isat':>6} | {'Cout':>7} | 电感料号")
+            print("-" * 74)
+            for row in rows:
+                print(f"{row['fsw_khz']:5.0f}k | {row['l_req_uh']:6.2f}uH | {row['l_pick_uh']:5.1f}uH | "
+                      f"{row['isat_a']:5.2f}A | {row['cout_pick_uf']:5.1f}uF | {row['ind_part']}")
+            best = min(rows, key=lambda x: (x["l_pick_uh"] - x["l_req_uh"]))
+            print("-" * 74)
+            print(f"结论：{best['fsw_khz']:.0f} kHz 处电感需求与标准档最贴合"
+                  f"（需求 {best['l_req_uh']:.2f} µH，选用 {best['l_pick_uh']:.1f} µH），"
+                  f"再高的频率省下的电感体积换来的是开关损耗与 EMI。")
     elif topo == "boost":
         r = boost_calc(args.vin, args.vout, args.iout)
         print(f"占空比：{r.duty:.4f}（含效率估算） / {r.duty_ideal:.4f}（理想）")
@@ -314,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--vin", type=float, required=True, help="输入电压 V")
     c.add_argument("--vout", type=float, required=True, help="输出电压 V")
     c.add_argument("--iout", type=float, required=True, help="输出电流 A")
+    c.add_argument("--sweep", action="store_true", help="额外扫开关频率，给出电感选型对比")
     c.set_defaults(func=_print_calc)
 
     v = sub.add_parser("validate", help="只校验电路规格，不生成")

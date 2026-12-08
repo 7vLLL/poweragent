@@ -279,3 +279,32 @@ def power_board(project: str = "PowerBoard", vin: float = 12.0,
     spec.facts = DesignFacts("board", vmid, real_vmid, top_val, r_bot.value or 0.0,
                              err * 100, ind.value or 0.0, cout.value or 0.0, r.notes)
     return spec
+
+def sweep_buck(vin: float, vout: float, iout: float,
+               fsws: tuple[float, ...] = (300e3, 400e3, 500e3, 700e3, 1000e3)) -> list[dict]:
+    """扫开关频率，给出每档的电感/电容/纹波与选型结果。
+
+    频率越高电感越小（体积与成本下降），但开关损耗与 EMI 上升；
+    这里把可算的量都算出来，让选择有依据而不是取默认值。
+    """
+    from .calc import buck_calc
+    from .devices import nearest
+
+    rows: list[dict] = []
+    for f in fsws:
+        r = buck_calc(vin, vout, iout, fsw=f)
+        ind = nearest("ind", r.inductance_h, at_least=True)
+        cap = nearest("cap", r.cout_f, at_least=True)
+        rows.append({
+            "fsw_khz": f / 1e3,
+            "duty": r.duty,
+            "l_req_uh": r.inductance_h * 1e6,
+            "l_pick_uh": (ind.value or 0.0) * 1e6,
+            "ripple_a": r.delta_il_a,
+            "isat_a": r.required_isat_a,
+            "cout_req_uf": r.cout_f * 1e6,
+            "cout_pick_uf": (cap.value or 0.0) * 1e6,
+            "ind_part": ind.device,
+            "cap_part": cap.device,
+        })
+    return rows

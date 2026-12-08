@@ -288,6 +288,24 @@ if (SPEC.drc) {
   try { r.drcPass = await eda.sch_Drc.check(true, false, true); }
   catch (e) { r.drcError = String(e); }
 }
+// 7) PCB 同步：建 PCB 文档、把原理图变更导入、看器件是否带封装落到板上
+try {
+  await eda.dmt_Pcb.createPcb();
+  await wait(1200);
+  const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+  r.pcbCount = (pcbs || []).length;
+  if (pcbs && pcbs.length) {
+    await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
+    await wait(2200);
+    r.pcbImport = String(await eda.pcb_Document.importChanges());
+    await wait(4000);
+    const comps = await eda.pcb_PrimitiveComponent.getAll();
+    r.pcbComponents = (comps || []).length;
+    r.pcbSample = (comps || []).slice(0, 5).map(c => c.designator || c.primitiveId);
+    try { r.ratlines = (await eda.pcb_Document.getRatlines() || []).length; } catch (e) { r.ratErr = String(e); }
+    try { await eda.pcb_Document.save(); r.pcbSaved = true; } catch (e) { r.pcbSaveErr = String(e); }
+  }
+} catch (e) { r.pcbErr = String(e); }
 r.projectUuid = proj;
 return r;
 """
