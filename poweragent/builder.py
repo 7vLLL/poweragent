@@ -132,6 +132,21 @@ const proj = await eda.dmt_Project.createProject(SPEC.project, SPEC.project.toLo
 // 页面列表为空、全部器件放不上去——最终报一堆误导性的「引脚找不到」。
 // 这里先判空并给出真正原因，避免下游连锁误报。
 if (!proj) {
+  // 实测：项目名是新的、磁盘上也没同名目录时，createProject 仍可能返回空
+  // （目录已建好，但没回传对象）。此时按名字回查一次，避免误报「同名已存在」。
+  await wait(1200);
+  try {
+    const uuids = await eda.dmt_Project.getAllProjectsUuid();
+    for (const u of (uuids || [])) {
+      try {
+        const info = await eda.dmt_Project.getProjectInfo(u);
+        const nm = info && (info.name || info.friendlyName);
+        if (nm === SPEC.project) { proj = u; r.steps.push('createProject 回查命中'); break; }
+      } catch (e) { }
+    }
+  } catch (e) { r.steps.push('回查失败: ' + e); }
+}
+if (!proj) {
   return { steps: [], pins: {}, errors: [], collisions: [], saved: false, fatal: 'duplicate',
            hint: '工程创建失败：同名工程已存在或客户端拒绝创建（project=' + SPEC.project + '）' };
 }
