@@ -122,9 +122,12 @@ def main() -> int:
 
     if not a.no_gen:
         name = "DemoVideo"
-        if os.path.isdir(os.path.join(projects_dir(), name)):
-            name = "DemoVideo2"
-            print(f"\n提示：客户端里已有 DemoVideo，本次改用 {name}")
+        seq = 2
+        while os.path.isdir(os.path.join(projects_dir(), name)):
+            name = f"DemoVideo{seq}"
+            seq += 1
+        if name != "DemoVideo":
+            print(f"\n提示：客户端里已有 DemoVideo（可能还开着历史工程），本次改用 {name}")
         say(f"核心一步：真的画进 .eprj3，建工程 → 放器件 → 连线 → 保存 → DRC。工程名 {name}。")
         print('  -> eda.dmt_Project.createProject("%s")' % name)
         print('  -> eda.lib_Device.search("TPS54302DDCR_C316459")')
