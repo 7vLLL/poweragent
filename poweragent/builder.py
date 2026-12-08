@@ -140,6 +140,13 @@ await eda.dmt_Project.openProject(proj);
 await wait(2600);
 const board = await eda.dmt_Board.createBoard();
 const sch = await eda.dmt_Schematic.createSchematic(board);
+// PCB 必须在放器件之前就建好：create() 的 addIntoPcb 只是给器件打「要进 PCB」的标记，
+// 板上没有 PCB 文档时这个标记无处落地，事后 importChanges 也导不起来（实测 0 个器件）
+let pcbDoc = null;
+try {
+  pcbDoc = await eda.dmt_Pcb.createPcb();
+  r.steps.push('createPcb early');
+} catch (e) { r.errors.push('createPcb: ' + e); }
 await wait(1600);
 const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
 if (!pages || !pages.length) {
@@ -315,17 +322,24 @@ if (SPEC.drc) {
   try { r.drcPass = await eda.sch_Drc.check(true, false, true); }
   catch (e) { r.drcError = String(e); }
 }
-// 7) PCB 同步：建 PCB 文档、把原理图变更导入、看器件是否带封装落到板上
+// 7) PCB 同步：先在原理图侧做一次变更导入（sch_Document.importChanges），
+//    再打开 PCB 看器件是否真的落板
+try { r.schImport = String(await eda.sch_Document.importChanges()); }
+catch (e) { r.schImportErr = String(e); }
+await wait(3000);
 try {
   await eda.dmt_Pcb.createPcb();
   await wait(1200);
   const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
   r.pcbCount = (pcbs || []).length;
-  if (pcbs && pcbs.length) {
-    await eda.dmt_EditorControl.openDocument(pcbs[0].uuid);
+  // 用刚建的那个 PCB（getAllPcbsInfo 的第 0 项可能是历史遗留的空板）
+  const targetUuid = (pcbDoc && (pcbDoc.uuid || pcbDoc.pcbUuid)) || (pcbs.length ? pcbs[pcbs.length - 1].uuid : null);
+  r.pcbTarget = String(targetUuid);
+  if (targetUuid) {
+    await eda.dmt_EditorControl.openDocument(targetUuid);
     await wait(2200);
     r.pcbImport = String(await eda.pcb_Document.importChanges());
-    await wait(4000);
+    await wait(7000);
     const comps = await eda.pcb_PrimitiveComponent.getAll();
     r.pcbComponents = (comps || []).length;
     r.pcbSample = (comps || []).slice(0, 5).map(c => c.designator || c.primitiveId);
