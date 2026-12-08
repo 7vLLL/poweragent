@@ -255,6 +255,9 @@ def power_board(project: str = "PowerBoard", vin: float = 12.0,
     r_bot = nearest("res", r.fb_bottom_ohm)
     r_top, n_top, top_val, real_vmid, err = pick_divider(vmid, BUCK_VREF, r_bot.value)
 
+    # 二级 LC 滤波：Buck 输出的开关纹波先衰减一截再进 LDO，LDO 的 PSRR 只对低频有效
+    l2 = nearest("ind", 4.7e-6, at_least=True)
+    c5 = nearest("cap", 10e-6, at_least=True)
     parts = [
         Part("U1", u.device, 500, 400),
         Part("C1", cin.device, 250, 390),
@@ -263,6 +266,8 @@ def power_board(project: str = "PowerBoard", vin: float = 12.0,
         Part("C3", cboot.device, 620, 470),
         Part("R1", r_top.device, 700, 390),
         Part("R2", r_bot.device, 700, 330),
+        Part("L2", l2.device, 790, 545),
+        Part("C5", c5.device, 790, 615),
         Part("U2", ldo.device, 880, 470),
         Part("C4", ldo_cout.device, 1000, 470),
     ]
@@ -270,16 +275,18 @@ def power_board(project: str = "PowerBoard", vin: float = 12.0,
         Net("VIN", ["U1.VIN", "C1.2", "U1.EN"], links=[["U1.VIN", "C1.2"]]),
         Net("SW", ["U1.SW", "L1.2", "C3.2"], links=[["U1.SW", "L1.2"]]),
         Net("BOOT", ["U1.BOOT", "C3.1"], links=[["U1.BOOT", "C3.1"]]),
-        Net("VOUT5", ["L1.1", "C2.2", "R1.1", "U2.VIN"], links=[["L1.1", "C2.2"]]),
+        Net("VOUT5", ["L1.1", "C2.2", "R1.1", "L2.1"], links=[["L1.1", "C2.2"]]),
+        Net("VOUT5F", ["L2.2", "C5.1", "U2.VIN"]),
         Net("FB", ["U1.FB", "R1.2", "R2.1"]),
-        Net("GND", ["U1.GND", "C1.1", "C2.1", "R2.2", "U2.GND", "C4.2"]),
+        Net("GND", ["U1.GND", "C1.1", "C2.1", "R2.2", "C5.2", "U2.GND", "C4.2"]),
         Net("VOUT33", ["U2.VOUT", "C4.1"]),
     ]
     notes = [
         (110, 720, "poweragent  两级电源板  12 V -> 5 V/2 A -> 3.3 V/0.8 A"),
-        (110, 690, "TPS54302 开关级 + AMS1117 线性级   数字全部来自计算，可复算"),
+        (110, 690, "TPS54302 开关级 + 二级 LC + AMS1117 线性级   数字全部来自计算，可复算"),
         (470, 540, "功率级：SW 节点经 L1 出 5 V"),
         (660, 460, "反馈分压 52.3k / 10k -> 4.98 V"),
+        (700, 600, "二级 LC 滤波 4.7uH + 10uF"),
         (840, 560, "二次稳压：LDO 输出 3.3 V"),
         (230, 380, "输入电容 10 uF"),
     ]
