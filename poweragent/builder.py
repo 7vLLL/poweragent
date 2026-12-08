@@ -127,7 +127,7 @@ const SPEC = __SPEC__;
 const r = { steps: [], pins: {}, errors: [] };
 const wait = (ms) => new Promise(s => setTimeout(s, ms));
 
-const proj = await eda.dmt_Project.createProject(SPEC.project, SPEC.project.toLowerCase());
+let proj = await eda.dmt_Project.createProject(SPEC.project, SPEC.project.toLowerCase());
 // 实测：同名工程已存在时 createProject 不抛错、直接返回空，随后 openProject 失败、
 // 页面列表为空、全部器件放不上去——最终报一堆误导性的「引脚找不到」。
 // 这里先判空并给出真正原因，避免下游连锁误报。
@@ -147,12 +147,12 @@ if (!proj) {
   } catch (e) { r.steps.push('回查失败: ' + e); }
 }
 if (!proj) {
-  return { steps: [], pins: {}, errors: [], collisions: [], saved: false, fatal: 'duplicate',
+  return { steps: r.steps.concat(['EARLY: proj=' + String(proj)]), pins: {}, errors: [], collisions: [], saved: false, fatal: 'duplicate',
            hint: '工程创建失败：同名工程已存在或客户端拒绝创建（project=' + SPEC.project + '）' };
 }
 await wait(900);
 await eda.dmt_Project.openProject(proj);
-await wait(2600);
+await wait(5200);
 const board = await eda.dmt_Board.createBoard();
 const sch = await eda.dmt_Schematic.createSchematic(board);
 // PCB 必须在放器件之前就建好：create() 的 addIntoPcb 只是给器件打「要进 PCB」的标记，
@@ -392,9 +392,14 @@ def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, A
         return {"ok": False, "stage": "validate", "problems": problems}
 
     js = render_js(spec)
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as fh:
+    # 写到项目目录而不是系统临时目录：Windows 的 %TEMP% 路径带反斜杠与用户名，
+    # 在 bash 里 cat 时容易出问题（表现为 --code 收到空串或半截内容）
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js_path = os.path.join(base, "_gen_run.js")
+    with open(js_path, "w", encoding="utf-8") as fh:
         fh.write(js)
-        js_path = fh.name
+    drv = base[0].lower()
+    js_bash = "/" + drv + base[2:].replace("\\", "/") + "/_gen_run.js"
 
     try:
         # 会话 id 从启动输出里取，随后立即在同一 shell 内 invoke
@@ -402,7 +407,7 @@ def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, A
             f'S=$( {shquote(lceda)} open --headless true 2>/dev/null '
             f'| grep -v node_bindings '
             f'| python -c "import sys,json;print(json.loads(sys.stdin.read())[\'value\'][\'sessionId\'])" ) '
-            f'&& {shquote(lceda)} invoke --session "$S" --ext-uuid eda --code "$(cat {shquote(js_path)})" '
+            f'&& sleep 3 && {shquote(lceda)} invoke --session "$S" --ext-uuid eda --code "$(cat {js_bash})" '
             f'2>&1 | grep -v node_bindings | head -c 200000'
         )
         for attempt in (1, 2):
