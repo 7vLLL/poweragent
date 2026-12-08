@@ -74,3 +74,43 @@ sch_PrimitiveText.create(x, y, 文本, rotation)
 - headless 打开**已存在**的工程（`open --path xxx.eprj3`）后，
   `getAllSchematicPagesInfo()` 返回空、文档上下文不可用；
   只有「本次会话内创建的工程」才能继续操作图页。
+
+## 七、写盘专用接口 add（PCB 打通的下一步）
+
+官方文档明确区分两条放置路径：
+
+| 接口 | 定位 | 前提 |
+|---|---|---|
+| `sch_PrimitiveComponent.create` | 画布 API | 前端已打开对应图页；`addIntoBom` / `addIntoPcb` 标记在 headless 下不落工程数据 |
+| `sch_SourcePrimitiveComponent.add` | **源数据 API** | 直接写工程源数据，不需要打开图页 |
+
+`add` 的签名与选项（EDA v4.1.83 起提供，本机 4.1.78 已能访问到该方法名）：
+
+```ts
+add(options: ISCH_SourcePrimitiveComponentAddOptions)
+  -> Promise<{ ok, value?: { primitiveId, designator }, error?: { code } }>
+
+options = {
+  libraryUuid: string      // 器件所属库 UUID（取自 lib_Device.search 结果）
+  name: string             // 器件名，库内唯一
+  x: number, y: number     // 器件锚点，不是外形中心
+  rotation?: number        // 缺省 0
+  mirror?: boolean
+  subPartName?: string     // 多 Part 器件才需要
+  designator?: string      // 省略则内部按规则分配
+  properties?: { [k: string]: string }   // 业务属性键值表，整表覆盖式写入
+}
+```
+
+三条要注意：
+
+1. **properties 是整表覆盖**，要把位号、值、封装等一起写，不能只写一项；
+2. 写入**异步生效**，返回 ok 只代表写进 Source，网表 / DRC 约 1 秒后才刷新，
+   紧接着读到的旧快照不能当成失败；
+3. 引脚坐标要用 `sch_SourcePin.getGeometry()` 取（`sch_PrimitiveComponent.getAllPinsByPrimitiveId`
+   属画布 API，Source 路径下拿不到）。
+
+配套的 Source 侧接口（同一命名空间下已确认存在）：
+`add`、`addFromLibraryFile`、`addNetFlag`、`update`、`updateAttribute`、`replace`、`remove`、`get`。
+
+其中 `addNetFlag` 能放电源/地符号——这正是当前原理图缺的 GND 符号。
