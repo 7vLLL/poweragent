@@ -38,7 +38,9 @@
 **参赛材料**：[`验收表.md`](验收表.md)（25 项验收与未达项）·
 [`docs/模型验证记录.md`](docs/模型验证记录.md)（厂商、模型、命令、预期结果）·
 [`docs/提交填报单.md`](docs/提交填报单.md)（提交作品各字段的可粘贴文本与演示视频分镜）·
-[`docs/提交操作手册.md`](docs/提交操作手册.md)（从录屏到点提交的逐步操作）
+[`docs/提交操作手册.md`](docs/提交操作手册.md)（从录屏到点提交的逐步操作）·
+[`docs/赛事要求核对.md`](docs/赛事要求核对.md)（逐条要求与证据）·
+[`SKILL.md`](SKILL.md)（作为 Agent Skill 的调用说明）
 
 **三类拓扑端到端跑通，DRC 全部 0 违例**
 
@@ -290,6 +292,7 @@ poweragent/
 │   ├── 技术验证报告.md
 │   └── 示例报告.md
 ├── .env.local              # 模型凭证（已 gitignore，不入库）
+├── SKILL.md                # Agent Skill 描述（何时调用、能力边界）
 ├── demo.py                 # 一键演示（录屏用）
 ├── demo.bat                # Windows 双击版：调用 demo.py --wait
 ├── 验收表.md              # 25 项验收 + 未达项
