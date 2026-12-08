@@ -275,7 +275,15 @@ def power_board(project: str = "PowerBoard", vin: float = 12.0,
         Net("GND", ["U1.GND", "C1.1", "C2.1", "R2.2", "U2.GND", "C4.2"]),
         Net("VOUT33", ["U2.VOUT", "C4.1"]),
     ]
-    spec = Spec(project=project, parts=parts, nets=nets)
+    notes = [
+        (110, 720, "poweragent  两级电源板  12 V -> 5 V/2 A -> 3.3 V/0.8 A"),
+        (110, 690, "TPS54302 开关级 + AMS1117 线性级   数字全部来自计算，可复算"),
+        (470, 540, "功率级：SW 节点经 L1 出 5 V"),
+        (660, 460, "反馈分压 52.3k / 10k -> 4.98 V"),
+        (840, 560, "二次稳压：LDO 输出 3.3 V"),
+        (230, 380, "输入电容 10 uF"),
+    ]
+    spec = Spec(project=project, parts=parts, nets=nets, notes=notes)
     spec.facts = DesignFacts("board", vmid, real_vmid, top_val, r_bot.value or 0.0,
                              err * 100, ind.value or 0.0, cout.value or 0.0, r.notes)
     return spec

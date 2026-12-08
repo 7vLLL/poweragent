@@ -67,6 +67,7 @@ class Spec:
     drc: bool = True        # 生成后跑一次原理图 DRC
     allow_float: list[str] = field(default_factory=list)  # 设计上就该悬空的引脚，如 NC
     facts: Any = None       # 由 circuits 填入的设计事实，仅用于报告
+    notes: list[tuple[float, float, str]] = field(default_factory=list)  # 图面文字标注
 
     def validate(self) -> list[str]:
         """生成前自检，返回问题列表。空列表表示可生成。"""
@@ -155,12 +156,26 @@ for (const p of SPEC.parts) {
     const hits = await eda.lib_Device.search(p.device, undefined, undefined, undefined, 5, 1);
     if (!hits || !hits.length) { r.errors.push('器件未找到: ' + p.device); continue; }
     const hit = hits.find(x => x.name === p.device) || hits[0];
-    const c = await eda.sch_PrimitiveComponent.create(hit, p.x, p.y, undefined, p.rot, false, true, true);
+    // 第 4 个参数传封装名：device 自带 footprintName，不传则原理图器件 Footprints 为空，
+    // 后续 importChanges 到 PCB 时一个器件都导不过去（实测）
+    const c = await eda.sch_PrimitiveComponent.create(hit, p.x, p.y, hit.footprintName, p.rot, false, true, true);
     if (p.des) {
       // 位号设置失败不能吞掉：后续 DRC 按真实位号报告，脚本按期望位号索引，
       // 两者不一致时悬空白名单会失效，必须让上层看到
       try { await eda.sch_PrimitiveComponent.modify(c.primitiveId, { designator: p.des }); }
       catch (e) { r.errors.push('位号设置失败 ' + p.des + ': ' + e); }
+      // 关联封装：attrs 里的 Footprints 为空时，importChanges 导不进 PCB
+      if (hit.footprintName) {
+        try {
+          await eda.sch_PrimitiveComponent.modify(c.primitiveId, { Footprints: [hit.footprintName] });
+          r.steps.push('fp ' + p.des + ' ' + hit.footprintName);
+        } catch (e) {
+          try {
+            await eda.sch_PrimitiveComponent.modify(c.primitiveId, { footprint: hit.footprintName });
+            r.steps.push('fp2 ' + p.des + ' ' + hit.footprintName);
+          } catch (e2) { r.errors.push('封装关联失败 ' + p.des + ': ' + e + ' / ' + e2); }
+        }
+      }
     }
     const pinList = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(c.primitiveId);
     for (const pin of (pinList || [])) {
@@ -240,6 +255,18 @@ for (const n of SPEC.nets) {
   }
 }
 await wait(1400);
+// 图面标注：标题、副标题、功能区块名。坐标参数顺序实测为 (x, y, 文本, 旋转角)。
+for (const nt of (SPEC.notes || [])) {
+  try {
+    // 实测签名是 (x, y, 文本, 旋转角)；传第 5 个参数会让调用返回空，
+    // 字号留客户端默认值
+    await eda.sch_PrimitiveText.create(nt[0], nt[1], nt[2], 0);
+    r.steps.push('note ' + nt[2].slice(0, 12));
+  } catch (e) {
+    r.errors.push('标注失败 ' + nt[2].slice(0, 12) + ': ' + e);
+  }
+}
+await wait(600);
 try { await eda.sch_Document.save(); r.saved = true; } catch(e) { r.errors.push('保存失败: ' + e); }
 // 几何自检：不同网络若共用端点或落在同一引脚上，客户端会把这些引线算作相连，
 // 结果是网络被合并（电气短路），而 DRC 未必报错。
@@ -320,6 +347,7 @@ def render_js(spec: Spec) -> str:
         "parts": [{"des": p.des, "device": p.device, "x": p.x, "y": p.y, "rot": p.rot}
                   for p in spec.parts],
         "nets": [{"name": n.name, "pins": n.pins, "links": n.links} for n in spec.nets],
+        "notes": [list(t) for t in spec.notes],
     }
     return _JS_TEMPLATE.replace("__SPEC__", json.dumps(payload, ensure_ascii=False))
 
