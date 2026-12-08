@@ -249,6 +249,18 @@ python -m poweragent calc --vin 12 --vout 3.3 --iout -1
 - `.esch2` 里有 8 个 `COMPONENT`、14 条 `WIRE`、362 条 `ATTR`；14 条 `WIRE` **各挂 1 个** `NET` 属性
   （VIN 3 / SW 3 / BOOT 2 / VOUT 3 / FB 3 / GND 4），对应「短线加网络名」而不是长线互连合并
 
+## 生成为什么分两段执行
+
+客户端的 `invoke` 单次预算是 **60 秒**，超时结果直接丢弃（返回 `REQUEST_TIMEOUT`）。
+整段脚本（建工程 + 放 11 个器件 + 20 条连线 + DRC + 图面标注）会撞上这条线，
+所以拆成两段在同一个 headless 会话里连续执行：
+
+1. 建工程 → 建板 → 建原理图页 → 打开图页（约 10 秒）
+2. 放器件 → 连线 → 保存 → 几何自检 → DRC → 标注（约 40 秒）
+
+`--with-pcb` 再追加第三段做 PCB 同步。另外 `--code` 必须用进程参数直传，
+经 shell 的 `$(cat 文件)` 传 10 KB 脚本会让 `createProject` 静默返回 undefined。
+
 ## 开关频率怎么定的
 
 选型不取默认值。`calc --sweep` 会把 300 k–1000 k 五档全算一遍，逐档给出电感需求与最近的标准档：

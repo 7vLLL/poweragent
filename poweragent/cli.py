@@ -79,6 +79,11 @@ def _print_calc(args: argparse.Namespace) -> int:
 
 def _print_validate(args: argparse.Namespace) -> int:
     builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
+    if getattr(args, 'with_pcb', False):
+        _orig = builders[args.topology]
+        def builders_pcb(*a, **kw):
+            sp = _orig(*a, **kw); sp.pcb = True; return sp
+        builders = dict(builders); builders[args.topology] = builders_pcb
     spec = _build(builders[args.topology], args)
     problems = spec.validate()
     print(f"拓扑：{config_name(args.topology)}")
@@ -193,6 +198,11 @@ def _generate(spec, json_out: bool) -> int:
 
 def _print_gen(args: argparse.Namespace) -> int:
     builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
+    if getattr(args, 'with_pcb', False):
+        _orig = builders[args.topology]
+        def builders_pcb(*a, **kw):
+            sp = _orig(*a, **kw); sp.pcb = True; return sp
+        builders = dict(builders); builders[args.topology] = builders_pcb
     spec = _build(builders[args.topology], args)
     problems = spec.validate()
     if problems:
@@ -340,6 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     g = sub.add_parser("gen", help="生成真实工程并自检（需要客户端）")
     g.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], required=True)
+    g.add_argument("--with-pcb", action="store_true", help="同时建 PCB 并导入原理图器件（另起一段执行）")
     g.add_argument("--project", default=None)
     _add_spec_args(g)
     g.add_argument("--json", action="store_true", help="额外输出机器可读结果")

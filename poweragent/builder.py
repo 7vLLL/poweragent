@@ -68,6 +68,7 @@ class Spec:
     allow_float: list[str] = field(default_factory=list)  # 设计上就该悬空的引脚，如 NC
     facts: Any = None       # 由 circuits 填入的设计事实，仅用于报告
     notes: list[tuple[float, float, str]] = field(default_factory=list)  # 图面文字标注
+    pcb: bool = False       # 是否顺带建 PCB 并导入（会多花数十秒，逼近 invoke 预算）
 
     def validate(self) -> list[str]:
         """生成前自检，返回问题列表。空列表表示可生成。"""
@@ -128,15 +129,23 @@ const r = { steps: [], pins: {}, errors: [] };
 const wait = (ms) => new Promise(s => setTimeout(s, ms));
 
 const projName = String(SPEC.project);
-let proj = await eda.dmt_Project.createProject(projName, projName.toLowerCase());
-r.steps.push('createProject ret=' + typeof proj);
+// projectName 参数不可重复（文档：仅支持 a-zA-Z0-9-）；同名时 createProject 静默返回 undefined。
+// 这里给它加一个短后缀保证唯一，显示名仍是 SPEC.project。
+const uniqName = projName.toLowerCase().replace(/[^a-z0-9-]/g, '') + '-' + Date.now().toString(36).slice(-4);
+let proj = await eda.dmt_Project.createProject(projName, uniqName);
+r.steps.push('createProject ' + uniqName + ' ret=' + typeof proj);
+if (!proj) {
+  await wait(800);
+  proj = await eda.dmt_Project.createProject(projName, uniqName + 'b');
+  r.steps.push('retry ret=' + typeof proj);
+}
 // 实测：同名工程已存在时 createProject 不抛错、直接返回空，随后 openProject 失败、
 // 页面列表为空、全部器件放不上去——最终报一堆误导性的「引脚找不到」。
 // 这里先判空并给出真正原因，避免下游连锁误报。
 if (!proj) {
   // 实测：项目名是新的、磁盘上也没同名目录时，createProject 仍可能返回空
   // （目录已建好，但没回传对象）。此时按名字回查一次，避免误报「同名已存在」。
-  await wait(1200);
+  await wait(600);
   try {
     const uuids = await eda.dmt_Project.getAllProjectsUuid();
     for (const u of (uuids || [])) {
@@ -152,19 +161,21 @@ if (!proj) {
   return { steps: r.steps.concat(['EARLY: proj=' + String(proj)]), pins: {}, errors: [], collisions: [], saved: false, fatal: 'duplicate',
            hint: '工程创建失败：同名工程已存在或客户端拒绝创建（project=' + SPEC.project + '）' };
 }
-await wait(900);
+await wait(400);
 await eda.dmt_Project.openProject(proj);
-await wait(5200);
+await wait(1500);
 const board = await eda.dmt_Board.createBoard();
 const sch = await eda.dmt_Schematic.createSchematic(board);
 // PCB 必须在放器件之前就建好：create() 的 addIntoPcb 只是给器件打「要进 PCB」的标记，
 // 板上没有 PCB 文档时这个标记无处落地，事后 importChanges 也导不起来（实测 0 个器件）
 let pcbDoc = null;
-try {
-  pcbDoc = await eda.dmt_Pcb.createPcb();
-  r.steps.push('createPcb early');
-} catch (e) { r.errors.push('createPcb: ' + e); }
-await wait(1600);
+if (SPEC.pcb) {
+  try {
+    pcbDoc = await eda.dmt_Pcb.createPcb();
+    r.steps.push('createPcb');
+  } catch (e) { r.errors.push('createPcb: ' + e); }
+}
+await wait(700);
 const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
 if (!pages || !pages.length) {
   // 没有原理图页时后续 openDocument 会抛错，整个脚本失败且只报一句空话，
@@ -172,7 +183,7 @@ if (!pages || !pages.length) {
   return { steps: [], pins: {}, errors: ['工程创建后没有原理图页'], collisions: [], saved: false };
 }
 await eda.dmt_EditorControl.openDocument(pages[0].uuid);
-await wait(1400);
+await wait(600);
 
 // 1) 放置器件并建立「位号.引脚号 → 绝对坐标」索引
 for (const p of SPEC.parts) {
@@ -221,7 +232,7 @@ for (const p of SPEC.parts) {
     r.errors.push('放置失败 ' + p.des + ': ' + e);
   }
 }
-await wait(1200);
+await wait(600);
 
 // 2) 连线采用「短线 + 网络名」而非长线互连
 //    实测教训：长线会把多个网络合并进同一个 WIRE 图元，网络名全挂在一个图元上，
@@ -278,7 +289,7 @@ for (const n of SPEC.nets) {
     }
   }
 }
-await wait(1400);
+await wait(600);
 // 图面标注：标题、副标题、功能区块名。坐标参数顺序实测为 (x, y, 文本, 旋转角)。
 for (const nt of (SPEC.notes || [])) {
   try {
@@ -334,19 +345,18 @@ for (let i = 0; i < segs.length; i++) {
   }
 }
 r.collisions = coll;
-await wait(900);
+await wait(400);
 if (SPEC.drc) {
   try { r.drcPass = await eda.sch_Drc.check(true, false, true); }
   catch (e) { r.drcError = String(e); }
 }
-// 7) PCB 同步：先在原理图侧做一次变更导入（sch_Document.importChanges），
-//    再打开 PCB 看器件是否真的落板
-try { r.schImport = String(await eda.sch_Document.importChanges()); }
+// 7) PCB 同步（默认关闭：多花数十秒，容易撞上 CLI 的 60 秒 invoke 预算）
+if (SPEC.pcb) try { r.schImport = String(await eda.sch_Document.importChanges()); }
 catch (e) { r.schImportErr = String(e); }
 await wait(3000);
 try {
   await eda.dmt_Pcb.createPcb();
-  await wait(1200);
+  await wait(600);
   const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
   r.pcbCount = (pcbs || []).length;
   // 用刚建的那个 PCB（getAllPcbsInfo 的第 0 项可能是历史遗留的空板）
@@ -364,7 +374,7 @@ try {
     try { await eda.pcb_Document.save(); r.pcbSaved = true; } catch (e) { r.pcbSaveErr = String(e); }
   }
 } catch (e) { r.pcbErr = String(e); }
-r.projectUuid = proj;
+r.projectUuid = String(SPEC.project);
 return r;
 """
 
@@ -379,27 +389,26 @@ def render_js(spec: Spec) -> str:
                   for p in spec.parts],
         "nets": [{"name": n.name, "pins": n.pins, "links": n.links} for n in spec.nets],
         "notes": [list(t) for t in spec.notes],
+        "pcb": spec.pcb,
     }
     return _JS_TEMPLATE.replace("__SPEC__", json.dumps(payload, ensure_ascii=False))
 
 
-def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, Any]:
-    """执行生成：先起 headless 会话，再把整段脚本直传给 invoke。
+def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 120) -> dict[str, Any]:
+    """执行生成。脚本拆两段，因为 CLI 的单次 invoke 预算是 60 秒。
 
-    两个必须这样做的地方（实测）：
-    1. `--code` 用 subprocess 直接传参，不经 shell 的 $(cat 文件)。
-       脚本约 10 KB 时，经 shell 传参会静默失效——createProject 返回 undefined，
-       看起来像「同名工程已存在」，实际是脚本没被完整接收。
-    2. 会话起来后要等约 2.5 秒再调用。工作区没就绪时 createProject 同样返回 undefined。
+    段一：建工程 + 建板 + 建图页 + 打开图页（约 10 秒）
+    段二：放器件 + 连线 + 保存 + 自检 + DRC（约 40 秒）
+    两段共用同一个 headless 会话；第二段依赖第一段打开过的图页。
     """
     problems = spec.validate()
     if problems:
         return {"ok": False, "stage": "validate", "problems": problems}
 
-    js = render_js(spec)
+    prologue, body, pcb_js = render_js_parts(spec)
     env = {**os.environ, "NODE_OPTIONS": ""}
 
-    def once() -> Any:
+    def open_session() -> Any:
         try:
             o = subprocess.run([lceda, "open", "--headless", "true"],
                                capture_output=True, text=True, encoding="utf-8",
@@ -411,49 +420,83 @@ def run(spec: Spec, lceda: str = "lceda-pro", timeout: int = 240) -> dict[str, A
             return {"ok": False, "stage": "timeout", "hint": "客户端 90 秒内没有启动"}
         except OSError as exc:
             return {"ok": False, "stage": "env", "hint": f"执行失败：{exc}"}
-        raw0 = "\n".join(l for l in (o.stdout or "").splitlines() if "node_bindings" not in l)
-        sess = extract_session(raw0)
+        raw = "\n".join(l for l in (o.stdout or "").splitlines() if "node_bindings" not in l)
+        if "SESSION_NOT_FOUND" in raw or "session not found" in raw.lower():
+            return {"ok": False, "stage": "session", "hint": "会话已失效，请重试一次"}
+        if len(raw) >= 200000:
+            return {"ok": False, "stage": "truncated", "hint": "输出超过 200KB 被截断"}
+        if not raw.strip():
+            return {"ok": False, "stage": "run", "stderr": (o.stderr or "")[-600:]}
+        sess = extract_session(raw)
         if not sess:
-            return {"ok": False, "stage": "session",
-                    "hint": "取不到 sessionId：" + raw0[-200:]}
-        time.sleep(2.5)
+            return {"ok": False, "stage": "session", "hint": "取不到 sessionId：" + raw[-200:]}
+        return sess
+
+    def invoke(sess: str, js: str) -> Any:
         try:
-            return subprocess.run(
-                [lceda, "invoke", "--session", sess, "--ext-uuid", "eda", "--code", js],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=timeout, env=env)
+            p = subprocess.run([lceda, "invoke", "--session", sess, "--ext-uuid", "eda", "--code", js],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
-            return {"ok": False, "stage": "timeout",
-                    "hint": f"生成超时（{timeout}s）；客户端可能未响应"}
+            return {"ok": False, "stage": "timeout", "hint": f"单段执行超时（{timeout}s）"}
         except OSError as exc:
             return {"ok": False, "stage": "env", "hint": f"执行失败：{exc}"}
-
-    for attempt in (1, 2):
-        out = once()
-        if isinstance(out, dict):
-            return out
-        raw = "\n".join(l for l in (out.stdout or "").splitlines()
-                        if "node_bindings" not in l).strip()
+        raw = "\n".join(l for l in (p.stdout or "").splitlines() if "node_bindings" not in l).strip()
         if not raw:
-            return {"ok": False, "stage": "run", "stderr": (out.stderr or "")[-800:]}
+            return {"ok": False, "stage": "run", "stderr": (p.stderr or "")[-600:]}
         if "SESSION_NOT_FOUND" in raw or "session not found" in raw.lower():
-            return {"ok": False, "stage": "session",
-                    "hint": "客户端会话已失效；请重试一次"}
-        if len(raw) >= 200000:
-            return {"ok": False, "stage": "truncated",
-                    "hint": "输出超过 200KB 被截断，无法解析"}
+            return {"ok": False, "stage": "session", "hint": "会话已失效，请重试"}
         parsed = extract_json(raw)
         if parsed is None:
-            return {"ok": False, "stage": "parse", "raw": raw[-800:]}
+            return {"ok": False, "stage": "parse", "raw": raw[-600:]}
         err = parsed.get("error")
         if parsed.get("ok") is False and isinstance(err, dict):
-            if attempt == 1:
-                time.sleep(2.0)
-                continue
             return {"ok": False, "stage": "invoke",
                     "hint": f"客户端拒绝了调用：{err.get('code')} — {err.get('message')}"}
         return parsed
-    return {"ok": False, "stage": "invoke", "hint": "客户端连续两次拒绝调用"}
+
+    for attempt in (1, 2):
+        sess = open_session()
+        if isinstance(sess, dict):
+            if attempt == 1:
+                time.sleep(2.0)
+                continue
+            return sess
+        time.sleep(2.2)
+        first = invoke(sess, prologue)
+        if isinstance(first, dict) and first.get("stage"):
+            if first.get("stage") == "session" and attempt == 1:
+                time.sleep(2.0)
+                continue
+            return first
+        page = None
+        try:
+            info = json.loads(first["value"]) if isinstance(first.get("value"), str) else first.get("value") or {}
+            page = info.get("page")
+        except Exception:
+            page = None
+        if not page:
+            return {"ok": False, "stage": "page",
+                    "hint": "工程建出来了但没拿到原理图页；可重试一次"}
+        time.sleep(0.8)
+        second = invoke(sess, body)
+        if isinstance(second, dict) and second.get("stage"):
+            return second
+        if getattr(spec, "pcb", False):
+            time.sleep(0.6)
+            third = invoke(sess, pcb_js)
+            try:
+                pcb_info = json.loads(third["value"]) if isinstance(third.get("value"), str) else third.get("value") or {}
+                val = second.get("value")
+                inner = json.loads(val) if isinstance(val, str) else (val or {})
+                inner["pcb"] = pcb_info
+                second["value"] = inner if isinstance(val, dict) or isinstance(val, str) else second.get("value")
+                if isinstance(val, str):
+                    second["value"] = json.dumps(inner, ensure_ascii=False)
+            except Exception:
+                pass
+        return second
+    return {"ok": False, "stage": "invoke", "hint": "两次尝试都失败"}
 
 
 def extract_session(raw: str) -> Optional[str]:
@@ -612,3 +655,42 @@ def summarize_collisions(collisions: Any) -> list[str]:
     if not collisions:
         return []
     return [f"几何冲突：{c}" for c in collisions]
+
+_PCB_JS = r"""
+// 第三段：PCB 同步。单独一段是为了不挤占前两段的 60 秒预算。
+const out = { steps: [] };
+try {
+  const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+  out.count = (pcbs || []).length;
+  if (pcbs && pcbs.length) {
+    await eda.dmt_EditorControl.openDocument(pcbs[pcbs.length - 1].uuid);
+    await new Promise(s => setTimeout(s, 1200));
+    out.import = String(await eda.pcb_Document.importChanges());
+    await new Promise(s => setTimeout(s, 3500));
+    const comps = await eda.pcb_PrimitiveComponent.getAll();
+    out.components = (comps || []).length;
+    out.sample = (comps || []).slice(0, 4).map(c => c.designator || c.primitiveId);
+    try { out.ratlines = ((await eda.pcb_Document.getRatlines()) || []).length; } catch (e) { }
+    await eda.pcb_Document.save();
+  }
+} catch (e) { out.err = String(e).slice(0, 200); }
+return JSON.stringify(out);
+"""
+
+
+def render_js_parts(spec: Spec) -> tuple[str, str]:
+    """把脚本拆成「建工程 + 建板 + 打开图页」与「放器件 + 连线 + 校验」两段。
+
+    CLI 的 invoke 单次预算 60 秒，整段脚本（含 PCB 与多个等待）必然超时被丢弃。
+    两段共用同一个 headless 会话，第二段依赖第一段打开过的图页。
+    """
+    full = render_js(spec)
+    marker = "// 1) 放置器件"
+    pos = full.index(marker)
+    head_end = full.index("const projName")
+    head = full[:head_end]
+    prologue = (full[:pos]
+                + "\nreturn JSON.stringify({ ok: true, page: (pages && pages[0] ? pages[0].uuid : null), "
+                  "steps: r.steps });\n\n")
+    body = head + full[pos:]
+    return prologue, body, _PCB_JS
