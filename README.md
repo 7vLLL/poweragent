@@ -84,6 +84,8 @@ python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project 
 
 **已知限制（如实声明，不掩饰）**
 
+- **PCB 器件导入**：`--with-pcb` 能建出 PCB 文档、`importChanges` 返回 `true`，但器件导不进去。根因是原理图器件的 `Footprints` 为空——`create()` 属画布 API，官方要求 CLI/写盘场景改用 `sch_SourcePrimitiveComponent.add`，切换需重写放置与引脚取值链路（引脚坐标改用 `sch_SourcePin.getGeometry`）。
+
 - **器件表只覆盖实测确认存在的料号**：11 档电阻（10k / 13k / 20k / 24k / 31.6k / 33k / 47k /
   52.3k / 75k / 100k / 150k）、3 档电容（100nF / 4.7µF / 10µF，可并联至 60µF）、
   5 档电感（4.7 / 6.8 / 10 / 15 / 22µH），以及三类主控芯片。表外需求**直接拒绝生成**并列出可用档位
