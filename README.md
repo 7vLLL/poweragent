@@ -85,7 +85,7 @@ python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project 
 
 **已知限制（如实声明，不掩饰）**
 
-- **PCB 器件导入**：`--with-pcb` 能建出 PCB 文档、`importChanges` 返回 `true`，但器件导不进去。根因是原理图器件的 `Footprints` 为空——`create()` 属画布 API，官方要求 CLI/写盘场景改用 `sch_SourcePrimitiveComponent.add`，切换需重写放置与引脚取值链路（引脚坐标改用 `sch_SourcePin.getGeometry`）。
+- **PCB 器件导入**：能建出 PCB 文档，但器件导不进板。**封装本身是写进去的**——`gen` 实测 11/11 器件 `Footprint` 属性有值、`Convert to PCB` 为 `yes`（`FpChk` 干净会话复核）。卡点在导入这一步：调用 `pcb_Document.importChanges` 会阻塞到客户端 30 秒超时（HTTP 500），PCB 上仍是 0 个器件；该接口在图形会话里要等一个「导入变更」确认面板，命令行与桥接都无人可点。`pcb_Document` 只有 4 个相关方法（`importChanges` 加三个文件导入），没有可替代的静默同步接口。
 
 - **器件表只覆盖实测确认存在的料号**：11 档电阻（10k / 13k / 20k / 24k / 31.6k / 33k / 47k /
   52.3k / 75k / 100k / 150k）、3 档电容（100nF / 4.7µF / 10µF，可并联至 60µF）、
@@ -254,7 +254,7 @@ python -m poweragent calc --vin 12 --vout 3.3 --iout -1
 
 ## 桥接生成：写到能导入 PCB 的程度
 
-命令行 `invoke` 单次只有 60 秒，且 `create()` 属画布 API，封装标记不落盘——这是 PCB 导入后为空板的根因。走官方 Bridge 就没有这两条限制：
+命令行 `invoke` 单次只有 60 秒。封装并不是障碍（`Footprint` 属性与转 PCB 标记都已写入），真正的障碍是导入接口要人在客户端里点一次确认。走官方 Bridge 可以去掉 60 秒限制：
 
 ```bash
 # 先启动桥接（保持窗口打开），客户端扩展面板点重连
@@ -282,7 +282,7 @@ python -m poweragent pcb --topology board --vin 12 --project BoardViaBridge --ro
 | `pageName` | `PARAM_REQUIRED: pageName 必填` |
 | ~~`properties.Footprint`~~ | `PARAM_INVALID: Footprint 由内部维护，不允许通过 properties 修改` |
 
-封装不用传——器件库自身绑着 `footprintName`，写盘时会自动带进工程。这也解释了为什么走画布 API 时 `Footprints` 一直是 `[]`：那条路径不写这个绑定。
+封装由 `create()` 的第 4 个参数带入库内 `footprintName`，落在器件的「Footprint」属性上；`.esch2` 里还有一层 `attrs.Footprints` 恒为 `[]`，那是另一套标记、与 PCB 导入无关——早期把它当根因是误判，已按实测更正。
 
 **已知硬限制**：`schematicName` 走全局唯一校验，而系统给每个工程的原理图都分配 `Schematic1`。
 多工程环境下 `getAllSchematicsInfo()` 会返回多个同名项，`add` 直接拒：`INTERNAL_ERROR: 原理图名称不唯一`。

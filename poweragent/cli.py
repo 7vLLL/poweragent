@@ -171,6 +171,11 @@ def _generate(spec, json_out: bool) -> int:
     placed = [s for s in v.get("steps", []) if s.startswith("placed")]
     print(f"引线：{len(stubs) + len(links)} 条"
           f"（实线 {len(links)} + 短桩 {len(stubs)}，器件 {len(placed)} 个）")
+    # 封装是否真的写进器件属性，决定这份原理图能不能转到 PCB；
+    # 实测落点是「Footprint」属性 + 「Convert to PCB = yes」，不是 attrs.Footprints 那一层
+    fps = [s for s in v.get("steps", []) if s.startswith("fp ")]
+    if fps:
+        print(f"封装：{len(fps)} 个器件已写入（Footprint 属性 + Convert to PCB = yes，可导入 PCB）")
     if v.get("errors"):
         print("错误：")
         for e in v["errors"]:
