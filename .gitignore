@@ -15,3 +15,6 @@ docs/proof/*.png
 docs/proof/*.mp3
 _*.js
 tools/easyeda-api/node_modules/
+_rel_*/
+release/
+fab_out/
