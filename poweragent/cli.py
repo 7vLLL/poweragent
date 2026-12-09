@@ -390,6 +390,14 @@ def build_parser() -> argparse.ArgumentParser:
     for opt in ("line-width", "line-spacing", "hole-diameter", "hole-to-edge", "pad-to-edge", "solder-mask-bridge"):
         f.add_argument(f"--{opt}", dest=opt.replace("-", "_"), type=float, default=None)
     f.set_defaults(func=cmd_fab)
+
+    b = sub.add_parser("pcb", help="通过 Bridge 写盘生成并导入 PCB（需扩展已连接）")
+    b.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], required=True)
+    b.add_argument("--vin", type=float, default=12.0)
+    b.add_argument("--project", default="BridgeBoard")
+    b.add_argument("--no-pcb", dest="no_pcb", action="store_true", help="只写原理图，不导入 PCB")
+    b.add_argument("--route", action="store_true", help="导入后尝试自动布局与自动布线")
+    b.set_defaults(func=cmd_pcb)
     return p
 
 
@@ -422,6 +430,50 @@ def cmd_fab(args) -> int:
     blocked = sum(1 for c in res["checks"] if c["判定"] == "BLOCKED")
     print()
     print(f"待确认 {blocked} 项（未声明即 BLOCKED，不替用户填默认值）")
+    return 0
+
+
+def cmd_pcb(args) -> int:
+    """通过 Bridge 生成：写盘放器件（带封装）→ 导入 PCB →（可选）自动布局布线。"""
+    from . import bridge
+    from .pcb import PcbFlowError, build
+
+    st = bridge.status()
+    if not st["running"]:
+        print("没有找到 Bridge：先双击 tools/start-bridge.bat")
+        return 3
+    if not st["eda_connected"]:
+        print(f"Bridge 在 {st['port']} 端口运行，但客户端没连上（eda_connected: false）")
+        print("到客户端扩展面板点一次「重连」，状态显示「已连接（端口 X）」后重试")
+        return 3
+
+    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
+    try:
+        spec = builders[args.topology](args.project, **({"vin": args.vin} if args.topology == "board" else {}))
+    except ValueError as exc:
+        print(f"无法生成该拓扑：{exc}")
+        return 2
+
+    try:
+        log = build(spec, with_pcb=not args.no_pcb, with_route=args.route)
+    except PcbFlowError as exc:
+        print(f"执行中断：{exc}")
+        return 3
+
+    print(f"工程：{log['project'].get('uniq')}（{spec.project}）")
+    print(f"写盘放置：{log['placed']} 个成功" + (f"，{len(log['failed'])} 个失败" if log["failed"] else ""))
+    for f in log["failed"][:5]:
+        print(f"  ✗ {f['des']}：{f.get('err') or f.get('why')}")
+    rb = log.get("readback") or {}
+    print(f"读回当前页器件数：{rb.get('count')}")
+    if "pcb" in log:
+        pcb_res = log["pcb"]
+        print(f"PCB：{pcb_res.get('pcbs')} 个文档，导入 {pcb_res.get('import')}，器件 {pcb_res.get('components')} 个")
+        if pcb_res.get("sample"):
+            print(f"  前几个：{pcb_res['sample']}")
+    for key in ("layout", "route", "job"):
+        if key in log:
+            print(f"{key}: {str(log[key])[:160]}")
     return 0
 
 def main(argv: list[str] | None = None) -> int:

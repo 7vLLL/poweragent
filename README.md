@@ -251,6 +251,27 @@ python -m poweragent calc --vin 12 --vout 3.3 --iout -1
 - `.esch2` 里有 8 个 `COMPONENT`、14 条 `WIRE`、362 条 `ATTR`；14 条 `WIRE` **各挂 1 个** `NET` 属性
   （VIN 3 / SW 3 / BOOT 2 / VOUT 3 / FB 3 / GND 4），对应「短线加网络名」而不是长线互连合并
 
+## 桥接生成：写到能导入 PCB 的程度
+
+命令行 `invoke` 单次只有 60 秒，且 `create()` 属画布 API，封装标记不落盘——这是 PCB 导入后为空板的根因。走官方 Bridge 就没有这两条限制：
+
+```bash
+# 先启动桥接（保持窗口打开），客户端扩展面板点重连
+tools\start-bridge.bat
+
+# 一条命令：建工程 → 写盘放器件（带封装）→ 读回 → 导入 PCB →（可选）自动布局布线
+python -m poweragent pcb --topology board --vin 12 --project BoardViaBridge --route
+```
+
+| 步骤 | 用的接口 | 为什么 |
+|---|---|---|
+| 放器件 | `sch_SourcePrimitiveComponent.add` | 源数据接口，`properties.Footprint` 会真正写进工程 |
+| 读回 | `sch_PrimitiveComponent.getAll` | 核对器件数与位号，确认写盘生效 |
+| 导入 PCB | `pcb_Document.importChanges` | 封装齐了才会出现器件 |
+| 布局/布线 | `startAutoLayout` / `startUltraFastAutoRouting` | 异步任务，靠 `getAutoJobStatus` 查进度 |
+
+`poweragent/bridge.py` 自动在 49620–49629 找服务，并区分「Bridge 没起」与「客户端没连上」两种失败。
+
 ## 制造资料：从原理图到能交给板厂
 
 原理图只是设计的一半，板厂要的是 BOM、工艺声明和封存清单。`fab` 不连客户端，直接从同一份电路规格产出：

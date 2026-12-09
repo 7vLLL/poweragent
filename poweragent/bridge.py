@@ -1,0 +1,69 @@
+"""通过官方 Bridge 在已打开的 EDA 里执行代码。
+
+相比 CLI 的 `invoke`，Bridge 两个关键差别：
+1. 单次执行没有 60 秒预算；
+2. 工程上下文一直保持，可以连续多步操作同一个工程。
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from typing import Any, Optional
+
+PORTS = range(49620, 49630)
+
+
+class BridgeError(RuntimeError):
+    """Bridge 不可用或客户端未连接。"""
+
+
+def _get(port: int, path: str, timeout: float = 2.5) -> dict[str, Any]:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _post(port: int, path: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=data,
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def find_port() -> tuple[Optional[int], Optional[dict[str, Any]]]:
+    """在 49620-49629 里找正在跑的 Bridge，返回端口与 health。"""
+    for p in PORTS:
+        try:
+            d = _get(p, "/health")
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("service") == "easyeda-bridge":
+            return p, d
+    return None, None
+
+
+def status() -> dict[str, Any]:
+    port, health = find_port()
+    return {
+        "running": port is not None,
+        "port": port,
+        "eda_connected": bool((health or {}).get("edaConnected")),
+        "windows": (health or {}).get("edaWindowCount", 0),
+    }
+
+
+def execute(code: str, timeout: float = 600.0) -> Any:
+    """执行一段 EDA 扩展 API 脚本，返回脚本的返回值。"""
+    port, health = find_port()
+    if port is None:
+        raise BridgeError("找不到 Bridge 服务：49620-49629 都没有响应，先启动 tools/start-bridge.bat")
+    if not (health or {}).get("edaConnected"):
+        raise BridgeError("Bridge 在跑，但客户端没连上（edaConnected: false）；到扩展面板点一次重连")
+    resp = _post(port, "/execute", {"code": code}, timeout)
+    if isinstance(resp, dict) and resp.get("ok") is False:
+        err = resp.get("error") or {}
+        raise BridgeError(f"执行失败：{err.get('code')} — {err.get('message')}")
+    return resp.get("value") if isinstance(resp, dict) else resp
