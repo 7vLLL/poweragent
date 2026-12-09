@@ -16,6 +16,7 @@ import sys
 
 from .calc import boost_calc, buck_calc, ldo_check, recommend_topology
 from .circuits import boost_5v, buck_adj, ldo_3v3, power_board
+from . import fab as fab_mod
 from .devices import DEVICES, check_pins_against_live
 from .llm import Budget, LLMError, from_env
 from .nlu import RequirementError, parse_requirement
@@ -374,8 +375,54 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("cost", help="查看模型花费账本与剩余额度")
     c.add_argument("--budget", type=float, default=None)
     c.set_defaults(func=_print_cost)
+
+    f = sub.add_parser("fab", help="产出 BOM、制造交接单与封存清单（不需要客户端）")
+    f.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], required=True)
+    f.add_argument("--vin", type=float, default=12.0)
+    f.add_argument("--project", default="PowerBoard")
+    f.add_argument("--out", default="fab_out")
+    f.add_argument("--layers", type=int, default=2)
+    f.add_argument("--thickness", type=float, default=1.6)
+    f.add_argument("--copper-oz", dest="copper_oz", type=float, default=1.0)
+    f.add_argument("--qty", type=int, default=10)
+    f.add_argument("--surface", default="无铅喷锡")
+    f.add_argument("--solder-mask", dest="solder_mask", default="绿色")
+    for opt in ("line-width", "line-spacing", "hole-diameter", "hole-to-edge", "pad-to-edge", "solder-mask-bridge"):
+        f.add_argument(f"--{opt}", dest=opt.replace("-", "_"), type=float, default=None)
+    f.set_defaults(func=cmd_fab)
     return p
 
+
+
+def cmd_fab(args) -> int:
+    """只产出制造资料，不连客户端。"""
+    builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
+    try:
+        spec = builders[args.topology](args.project, **({"vin": args.vin} if args.topology == "board" else {}))
+    except ValueError as exc:
+        print(f"无法生成该拓扑：{exc}")
+        return 2
+    opts = {
+        "layers": args.layers, "thickness": args.thickness, "copper_oz": args.copper_oz,
+        "qty": args.qty, "surface": args.surface, "solder_mask": args.solder_mask,
+        "line_width": args.line_width, "line_spacing": args.line_spacing,
+        "hole_diameter": args.hole_diameter, "hole_to_edge": args.hole_to_edge,
+        "pad_to_edge": args.pad_to_edge, "solder_mask_bridge": args.solder_mask_bridge,
+        "board_thickness": args.thickness,
+    }
+    res = fab_mod.export(spec, args.out, opts)
+    print(f"BOM：{res['rows']} 行 → {res['bom']}")
+    print(f"制造交接单 → {res['note']}")
+    print(f"封存清单 → {res['manifest']}")
+    print()
+    print(f"{'项':<18} {'判定':<8} 依据")
+    print("-" * 56)
+    for c in res["checks"]:
+        print(f"{c['项']:<18} {c['判定']:<8} {c['依据']}")
+    blocked = sum(1 for c in res["checks"] if c["判定"] == "BLOCKED")
+    print()
+    print(f"待确认 {blocked} 项（未声明即 BLOCKED，不替用户填默认值）")
+    return 0
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)

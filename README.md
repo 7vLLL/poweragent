@@ -251,6 +251,26 @@ python -m poweragent calc --vin 12 --vout 3.3 --iout -1
 - `.esch2` 里有 8 个 `COMPONENT`、14 条 `WIRE`、362 条 `ATTR`；14 条 `WIRE` **各挂 1 个** `NET` 属性
   （VIN 3 / SW 3 / BOOT 2 / VOUT 3 / FB 3 / GND 4），对应「短线加网络名」而不是长线互连合并
 
+## 制造资料：从原理图到能交给板厂
+
+原理图只是设计的一半，板厂要的是 BOM、工艺声明和封存清单。`fab` 不连客户端，直接从同一份电路规格产出：
+
+```bash
+python -m poweragent fab --topology board --vin 12 --project PowerBoard --out fab_out \
+  --layers 2 --thickness 1.6 --copper-oz 1 --qty 10 \
+  --line-width 0.15 --line-spacing 0.15 --hole-diameter 0.3
+```
+
+产出三份：
+
+| 文件 | 内容 |
+|---|---|
+| `bom.csv` | 位号聚合、器件名、封装、数量；取不到封装的标「待核对」，不编造 |
+| `mfg-note.md` | 叠层/板厚/铜厚/阻焊/表面处理/数量 + BOM 摘要 + 规则核对表 + 待确认项 |
+| `release.json` | 每个文件的 sha256 与字节数，用于事后核对交付物没被替换 |
+
+工艺规则按三档判定：低于极限 `FAIL`、达极限未达建议 `WARN`、达到建议 `PASS`；**没声明的一律 `BLOCKED`**，不替用户填默认值——这条来自「缺证据不得通过」的原则。
+
 ## 生成为什么分两段执行
 
 客户端的 `invoke` 单次预算是 **60 秒**，超时结果直接丢弃（返回 `REQUEST_TIMEOUT`）。
