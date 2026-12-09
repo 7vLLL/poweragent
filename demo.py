@@ -200,7 +200,7 @@ def main() -> int:
         print(f"  {label:<10} 退出码 {got}（预期 {want}） {ok}")
     print()
     print("  repo    https://github.com/7vLLL/poweragent")
-    print("  tests   python -m unittest discover -s poweragent/tests   # 233 项")
+    print("  tests   python -m unittest discover -s poweragent/tests   # 253 项")
     print("  docs    docs/提交填报单.md · docs/模型验证记录.md · 验收表.md")
     print("  output  %USERPROFILE%\\Documents\\LCEDA-Pro\\projects")
 

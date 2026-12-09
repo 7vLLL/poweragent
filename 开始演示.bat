@@ -12,6 +12,10 @@ if not defined PYEXE goto nopython
 if not exist "%PYEXE%" goto nopython
 mode con: cols=112 lines=46 >nul 2>&1
 title poweragent demo
+rem 录屏前清理残留客户端：多个实例会让第一次 gen 失败并触发改名重试
+taskkill /IM lceda-pro.exe /F >nul 2>&1
+timeout /t 2 /nobreak >nul
+echo   [已清理残留的 lceda-pro 进程，保证从干净状态开始]
 "%PYEXE%" demo.py --wait --open %*
 if errorlevel 1 pause
 goto end
