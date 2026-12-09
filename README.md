@@ -47,8 +47,8 @@
 | 拓扑 | 器件 | 网络 | 结果 |
 |---|---|---|---|
 | LDO（AMS1117-3.3） | 3 | 3 | DRC 0 违例 |
-| Buck（TPS54302） | 7 | 6 | DRC 0 违例，10 条引线（4 段实线 + 6 个网络标签） |
-| 两级板（Buck 5 V + LDO 3.3 V，含二级 LC） | 11 | 8 | DRC 0 违例，20 条引线，6 条图面标注 |
+| Buck（TPS54302） | 7 | 6 | DRC 0 违例，14 条引线（4 段实线 + 10 条短桩） |
+| 两级板（Buck 5 V + LDO 3.3 V，含二级 LC） | 11 | 8 | DRC 0 违例，24 条引线（4 实线 + 20 短桩），6 条图面标注 |
 | Boost（MT3608 + SS34） | 8 | 5 | DRC 原始 1 条（NC 脚悬空），按设计意图过滤后 0 违例 |
 
 主控芯片按**功能名**连接（`U1.VIN` / `U1.SW` / `U1.FB`），不按引脚号——库里的 `pinName` 本身就是功能名，换一颗引脚编号不同的同功能芯片，连接表不用改。
@@ -216,7 +216,7 @@ Windows 也可直接双击 `开始演示.bat`（或 `demo.bat`）：它们设好
 |---|---|---|---|
 | 1 | `python -m poweragent calc --vin 12 --vout 3.3 --iout 2` | 判定为 `buck`，占空比 0.3235（含效率估算）/ 0.2750（理想）、电感 7.97 µH、饱和电流要求 ≥ 2.990 A、输出电容 4.55 µF、反馈分压 Rtop 31250 Ω | 否 |
 | 2 | `python -m poweragent validate --topology buck` | `器件：7 个，网络：6 个`，`反馈分压：上臂 31600 Ω / 下臂 10000 Ω → 实际 3.33 V（目标 3.30 V，误差 1.1%）`，`校验通过` | 否 |
-| 3 | `python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project Demo` | `引线：10 条`、`几何自检：通过`、`DRC：0 违例`，退出码 0；器件按计算结果选择（上臂 31.6k、下臂 10k、电感 10µH、输出电容 4.7µF） | 是 |
+| 3 | `python -m poweragent gen --topology buck --vin 12 --vout 3.3 --iout 2 --project Demo` | `引线：14 条（实线 4 + 短桩 10，器件 7 个）`、`几何自检：通过`、`DRC：0 违例`，退出码 0；器件按计算结果选择（上臂 31.6k、下臂 10k、电感 10µH、输出电容 4.7µF） | 是 |
 | 4 | `python -m unittest discover -s poweragent/tests` | `Ran 233 tests ... OK` | 否 |
 | 5 | `python -m poweragent ask "输入12V 输出3.3V 2A" --no-llm` | 打印 `需求：输入 12V → 输出 3.3V / 2A（规则解析）`、拓扑 `buck`、`上臂 31600 Ω … 实际 3.33 V（误差 1.1%）`、电感 10µH、输出电容 4.7µF，退出码 0 | 否 |
 | 6 | `python -m poweragent ask "3.7-4.2V 升压到5V 1A" --explain --report plan.md` | 额外打印一段模型生成的设计说明，并写出 `plan.md`（含第 7 节与限制声明） | 需模型凭证 |

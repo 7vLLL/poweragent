@@ -163,9 +163,14 @@ def _generate(spec, json_out: bool) -> int:
         print(f"  {v.get('hint', '')}")
         return 2
 
+    # 引线由两类图元组成：主干实线（link）与支路短桩（stub）。
+    # 之前只数 stub，导致打印的条数比 .esch2 里实际 WIRE 少（如两级板 20 对 24），
+    # 对外陈述必须以两者之和为准。
     stubs = [s for s in v.get("steps", []) if s.startswith("stub")]
+    links = [s for s in v.get("steps", []) if s.startswith("link")]
     placed = [s for s in v.get("steps", []) if s.startswith("placed")]
-    print(f"引线：{len(stubs)} 条（器件 {len(placed)} 个）")
+    print(f"引线：{len(stubs) + len(links)} 条"
+          f"（实线 {len(links)} + 短桩 {len(stubs)}，器件 {len(placed)} 个）")
     if v.get("errors"):
         print("错误：")
         for e in v["errors"]:
