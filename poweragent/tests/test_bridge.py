@@ -28,11 +28,17 @@ class TestBridgeStatus(unittest.TestCase):
 
 
 class TestScripts(unittest.TestCase):
-    def test_add_part_js_carries_footprint(self) -> None:
-        js = pcb.add_part_js("TPS54302DDCR_C316459", 500, 400, 0, "U1")
+    def test_add_part_js_carries_context(self) -> None:
+        js = pcb.add_part_js("proj-abc", "TPS54302DDCR_C316459", 500, 400, 0, "U1")
         self.assertIn("sch_SourcePrimitiveComponent.add", js)
-        self.assertIn("Footprint", js)
+        # 三个上下文参数缺一不可（实测逐个报 PARAM_REQUIRED）
+        self.assertIn("projectId", js)
+        self.assertIn("schematicName", js)
+        self.assertIn("pageName", js)
+        self.assertIn("proj-abc", js)
         self.assertIn('"U1"', js)
+        # 封装不能经 properties 传入
+        self.assertNotIn("properties: props", js)
 
     def test_new_project_js_unique_name(self) -> None:
         js = pcb.new_project_js("MyBoard")
