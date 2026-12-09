@@ -14,3 +14,4 @@ docs/proof/*.mp4
 docs/proof/*.png
 docs/proof/*.mp3
 _*.js
+tools/easyeda-api/node_modules/
