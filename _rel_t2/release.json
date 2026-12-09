@@ -1,0 +1,15 @@
+{
+  "generated": "2026-12-09",
+  "files": [
+    {
+      "file": "bom.csv",
+      "bytes": 497,
+      "sha256": "7a526e02d9646997f6c93c1661f2ac3889b9265201d8adfb278b64e4f9c55811"
+    },
+    {
+      "file": "mfg-note.md",
+      "bytes": 1523,
+      "sha256": "d3d5f32f9efd5eb02849bb5cc9cd6fcbf25eeb18131376ae1991f92039299b66"
+    }
+  ]
+}

@@ -398,6 +398,20 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--no-pcb", dest="no_pcb", action="store_true", help="只写原理图，不导入 PCB")
     b.add_argument("--route", action="store_true", help="导入后尝试自动布局与自动布线")
     b.set_defaults(func=cmd_pcb)
+
+    d = sub.add_parser("deliver", help="一条命令产出工程 + BOM + 制造单 + 封存 + 报告")
+    d.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], default="board")
+    d.add_argument("--project", default="PowerBoard")
+    d.add_argument("--out", default="release")
+    d.add_argument("--vin", type=float, default=12.0)
+    d.add_argument("--no-gen", dest="no_gen", action="store_true", help="跳过工程生成，只产出资料")
+    d.add_argument("--layers", type=int, default=2)
+    d.add_argument("--thickness", type=float, default=1.6)
+    d.add_argument("--copper-oz", dest="copper_oz", type=float, default=1.0)
+    d.add_argument("--qty", type=int, default=10)
+    for opt in ("line-width", "line-spacing", "hole-diameter"):
+        d.add_argument(f"--{opt}", dest=opt.replace("-", "_"), type=float, default=None)
+    d.set_defaults(func=cmd_deliver)
     return p
 
 
@@ -474,6 +488,37 @@ def cmd_pcb(args) -> int:
     for key in ("layout", "route", "job"):
         if key in log:
             print(f"{key}: {str(log[key])[:160]}")
+    return 0
+
+
+def cmd_deliver(args) -> int:
+    """一条命令产出完整交付：工程 + BOM + 制造交接单 + 封存清单 + 报告。"""
+    from .deliver import deliver
+
+    print(f"交付：{args.topology} / {args.project} → {args.out}")
+    try:
+        res = deliver(args.topology, args.project, args.out, vin=args.vin,
+                      do_gen=not args.no_gen, layers=args.layers, thickness=args.thickness,
+                      copper_oz=args.copper_oz, qty=args.qty,
+                      line_width=args.line_width, line_spacing=args.line_spacing,
+                      hole_diameter=args.hole_diameter)
+    except ValueError as exc:
+        print(f"无法完成：{exc}")
+        return 2
+
+    gen = res.get("gen") or {}
+    if gen and gen.get("ok") is False:
+        print(f"工程生成失败：{gen.get('hint') or gen.get('stage')}（其余资料已产出）")
+    elif gen:
+        v = gen.get("value") or {}
+        stub_n = len([x for x in (v.get("steps") or []) if x.startswith(("stub", "link"))])
+        print(f"工程：{stub_n} 条引线，DRC {len(v.get('drc') or [])} 条，已保存 {v.get('saved')}")
+    print()
+    print("产出：")
+    for key in ("report", "bom", "note", "manifest"):
+        print(f"  {res[key]}")
+    print()
+    print(f"工艺待确认：{res['blocked']} 项")
     return 0
 
 def main(argv: list[str] | None = None) -> int:
