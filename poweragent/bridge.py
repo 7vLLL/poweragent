@@ -29,8 +29,18 @@ def _post(port: int, path: str, payload: dict[str, Any], timeout: float) -> dict
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}", data=data,
         headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # 脚本抛异常时服务端回 5xx，错误信息在 body 里，不读出来就只剩一行 HTTP Error
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            raise BridgeError(f"HTTP {exc.code}：{body[:300]}") from exc
+        err = parsed.get("error") if isinstance(parsed, dict) else None
+        raise BridgeError(f"HTTP {exc.code}：{str(err or parsed)[:300]}") from exc
 
 
 def find_port() -> tuple[Optional[int], Optional[dict[str, Any]]]:
@@ -63,7 +73,10 @@ def execute(code: str, timeout: float = 600.0) -> Any:
     if not (health or {}).get("edaConnected"):
         raise BridgeError("Bridge 在跑，但客户端没连上（edaConnected: false）；到扩展面板点一次重连")
     resp = _post(port, "/execute", {"code": code}, timeout)
-    if isinstance(resp, dict) and resp.get("ok") is False:
-        err = resp.get("error") or {}
-        raise BridgeError(f"执行失败：{err.get('code')} — {err.get('message')}")
-    return resp.get("value") if isinstance(resp, dict) else resp
+    # 实测响应结构：{"success": true, "result": <脚本返回值>, "windowId": "..."}
+    if isinstance(resp, dict):
+        if resp.get("success") is False:
+            err = resp.get("error") or resp
+            raise BridgeError(f"执行失败：{str(err)[:200]}")
+        return resp.get("result")
+    return resp

@@ -272,6 +272,21 @@ python -m poweragent pcb --topology board --vin 12 --project BoardViaBridge --ro
 
 `poweragent/bridge.py` 自动在 49620–49629 找服务，并区分「Bridge 没起」与「客户端没连上」两种失败。
 
+### 写盘接口 `add` 的四个必填参数（文档没写全，逐个试出来的）
+
+| 参数 | 缺了会怎样 |
+|---|---|
+| `projectId` | `PARAM_REQUIRED: 缺少必填参数 projectId` |
+| `schematicName` | `PARAM_REQUIRED: schematicName 必填` |
+| `pageName` | `PARAM_REQUIRED: pageName 必填` |
+| ~~`properties.Footprint`~~ | `PARAM_INVALID: Footprint 由内部维护，不允许通过 properties 修改` |
+
+封装不用传——器件库自身绑着 `footprintName`，写盘时会自动带进工程。这也解释了为什么走画布 API 时 `Footprints` 一直是 `[]`：那条路径不写这个绑定。
+
+**已知硬限制**：`schematicName` 走全局唯一校验，而系统给每个工程的原理图都分配 `Schematic1`。
+多工程环境下 `getAllSchematicsInfo()` 会返回多个同名项，`add` 直接拒：`INTERNAL_ERROR: 原理图名称不唯一`。
+要跑通写盘路径，需要工作区里只有一个工程，或先把其他工程的同名原理图改名。
+
 ## 制造资料：从原理图到能交给板厂
 
 原理图只是设计的一半，板厂要的是 BOM、工艺声明和封存清单。`fab` 不连客户端，直接从同一份电路规格产出：
