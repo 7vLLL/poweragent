@@ -65,14 +65,41 @@ def status() -> dict[str, Any]:
     }
 
 
-def execute(code: str, timeout: float = 600.0) -> Any:
+def windows() -> list[dict[str, Any]]:
+    """列出已连上桥接的 EDA 窗口。"""
+    port, _ = find_port()
+    if port is None:
+        return []
+    try:
+        data = _get(port, "/eda-windows")
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+    return (data or {}).get("windows") or []
+
+
+def select_window(window_id: str) -> bool:
+    """把某个窗口设为后续 execute 的目标。"""
+    port, _ = find_port()
+    if port is None:
+        return False
+    try:
+        _post(port, "/eda-windows/select", {"windowId": window_id}, 5.0)
+        return True
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def execute(code: str, timeout: float = 600.0, window_id: Optional[str] = None) -> Any:
     """执行一段 EDA 扩展 API 脚本，返回脚本的返回值。"""
     port, health = find_port()
     if port is None:
         raise BridgeError("找不到 Bridge 服务：49620-49629 都没有响应，先启动 tools/start-bridge.bat")
     if not (health or {}).get("edaConnected"):
         raise BridgeError("Bridge 在跑，但客户端没连上（edaConnected: false）；到扩展面板点一次重连")
-    resp = _post(port, "/execute", {"code": code}, timeout)
+    payload = {"code": code}
+    if window_id:
+        payload["windowId"] = window_id
+    resp = _post(port, "/execute", payload, timeout)
     # 实测响应结构：{"success": true, "result": <脚本返回值>, "windowId": "..."}
     if isinstance(resp, dict):
         if resp.get("success") is False:

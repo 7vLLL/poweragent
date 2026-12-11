@@ -271,6 +271,34 @@ python -m poweragent pcb --topology board --vin 12 --project BoardViaBridge --ro
 | 导入 PCB | `pcb_Document.importChanges` | 封装齐了才会出现器件 |
 | 布局/布线 | `startAutoLayout` / `startUltraFastAutoRouting` | 异步任务，靠 `getAutoJobStatus` 查进度 |
 
+### 生成后直接停在 PCB 页
+
+```bash
+python -m poweragent gen --topology board --vin 12 --project MyBoard --with-pcb
+# 或对已有工程：
+python -m poweragent open --project MyBoard
+```
+
+这一条把「生成 → 打开客户端 → 停在 PCB 文档」连起来，输出形如：
+
+```
+已在客户端打开工程：PcbFlow4
+PCB 文档：1 个（PCB3）
+当前停在：PCB3　　板上器件：0 个
+下一步（只需点一次）：客户端菜单「设计 → 导入变更」→ 确认，器件就落到板上。
+```
+
+四个坑都在这条命令里处理掉了：
+
+| 现象 | 处理 |
+|---|---|
+| 扩展连上但窗口还停在旧工程 | 逐个窗口问 `getCurrentProjectInfo`，命中目标才继续，并把它设为活动窗口 |
+| 刚建的 PCB 查列表仍是 0，于是重复建板 | 建完轮询 6 次；多余的**空板**自动收掉，有器件的板一律不碰 |
+| 桥接用着用着消失 | 桥接服务加固：单请求异常不再带走进程（原先一次超时会抛 `ERR_HTTP_HEADERS_SENT` 直接退出） |
+| 桥接被我这条命令的子进程回收 | 用 `DETACHED_PROCESS` 独立进程组启动，日志写 `_bridge.log` |
+
+**导入这一步仍需点一次**：`pcb_Document.importChanges` 在图形会话里要等确认面板，接口会阻塞到 30 秒超时（见上文）。命令的作用是把人和那一下点击放到同一屏。
+
 `poweragent/bridge.py` 自动在 49620–49629 找服务，并区分「Bridge 没起」与「客户端没连上」两种失败。
 
 ### 写盘接口 `add` 的四个必填参数（文档没写全，逐个试出来的）

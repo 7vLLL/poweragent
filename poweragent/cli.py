@@ -80,11 +80,6 @@ def _print_calc(args: argparse.Namespace) -> int:
 
 def _print_validate(args: argparse.Namespace) -> int:
     builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
-    if getattr(args, 'with_pcb', False):
-        _orig = builders[args.topology]
-        def builders_pcb(*a, **kw):
-            sp = _orig(*a, **kw); sp.pcb = True; return sp
-        builders = dict(builders); builders[args.topology] = builders_pcb
     spec = _build(builders[args.topology], args)
     problems = spec.validate()
     print(f"拓扑：{config_name(args.topology)}")
@@ -136,7 +131,7 @@ def config_name(topo: str) -> str:
             "boost": "Boost（MT3608 + SS34）"}.get(topo, topo)
 
 
-def _generate(spec, json_out: bool) -> int:
+def _generate(spec, json_out: bool, open_after: bool = False) -> int:
     """执行生成并输出自检结果。gen 与 ask 共用这一条路径，避免两套逻辑漂移。"""
     from .builder import filter_drc, project_exists, run, summarize_collisions
 
@@ -204,16 +199,44 @@ def _generate(spec, json_out: bool) -> int:
                           "collisions": coll, "drc": drc,
                           "pinCheck": pin_problems}, ensure_ascii=False))
     bad = bool(v.get("errors")) or bool(coll) or bool(drc) or bool(pin_problems)
+    if open_after and not bad:
+        _open_project(spec.project, layout=False)
     return 1 if bad else 0
+
+
+def _open_project(project: str, layout: bool = False) -> int:
+    """把工程拉进客户端并停在 PCB 页；失败只报原因，不影响已完成的生成。"""
+    from .openflow import OpenFlowError, run as run_open
+
+    try:
+        log = run_open(project, do_layout=layout)
+    except OpenFlowError as exc:
+        print(f"\n打开工程这一步没完成：{exc}")
+        return 3
+
+    goto = log.get("goto") or {}
+    docs = log.get("pcb_docs") or {}
+    print()
+    print(f"已在客户端打开工程：{log['project']}")
+    print(f"PCB 文档：{docs.get('count')} 个（{', '.join(docs.get('names') or [])}）")
+    if goto.get("ok"):
+        print(f"当前停在：{goto.get('pcb')}　　板上器件：{goto.get('components')} 个")
+    else:
+        print(f"切换 PCB 页失败：{goto.get('err') or goto.get('why')}")
+        return 3
+    if layout:
+        lay = log.get("layout") or {}
+        print(f"布局：{lay.get('layout') or lay.get('layoutErr') or lay.get('skipped')}")
+        if lay.get("route"):
+            print(f"布线：{lay['route']}")
+    print()
+    print("下一步（只需点一次）：客户端菜单「设计 → 导入变更」→ 确认，器件就落到板上。")
+    print("导入完成后重跑：python -m poweragent open --layout")
+    return 0
 
 
 def _print_gen(args: argparse.Namespace) -> int:
     builders = {"ldo": ldo_3v3, "buck": buck_adj, "boost": boost_5v, "board": power_board}
-    if getattr(args, 'with_pcb', False):
-        _orig = builders[args.topology]
-        def builders_pcb(*a, **kw):
-            sp = _orig(*a, **kw); sp.pcb = True; return sp
-        builders = dict(builders); builders[args.topology] = builders_pcb
     spec = _build(builders[args.topology], args)
     problems = spec.validate()
     if problems:
@@ -222,7 +245,8 @@ def _print_gen(args: argparse.Namespace) -> int:
             print(f"  - {p}")
         return 2
     _print_facts(spec)
-    return _generate(spec, args.json)
+    want_open = bool(getattr(args, 'open', False) or getattr(args, 'with_pcb', False))
+    return _generate(spec, args.json, open_after=want_open)
 
 
 def _print_ask(args: argparse.Namespace) -> int:
@@ -361,10 +385,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     g = sub.add_parser("gen", help="生成真实工程并自检（需要客户端）")
     g.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], required=True)
-    g.add_argument("--with-pcb", action="store_true", help="同时建 PCB 并导入原理图器件（另起一段执行）")
+    g.add_argument("--with-pcb", action="store_true", help="生成后打开工程并停在 PCB 页（等同 --open）")
     g.add_argument("--project", default=None)
     _add_spec_args(g)
     g.add_argument("--json", action="store_true", help="额外输出机器可读结果")
+    g.add_argument("--open", action="store_true", help="生成完成后在客户端打开工程并停在 PCB 页")
     g.set_defaults(func=_print_gen)
 
     a = sub.add_parser("ask", help="一句话需求 → 方案（规则优先，模型兜底）")
@@ -407,7 +432,13 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--project", default="BridgeBoard")
     b.add_argument("--no-pcb", dest="no_pcb", action="store_true", help="只写原理图，不导入 PCB")
     b.add_argument("--route", action="store_true", help="导入后尝试自动布局与自动布线")
+    b.add_argument("--open", action="store_true", help="完成后在客户端打开工程并停在 PCB 页")
     b.set_defaults(func=cmd_pcb)
+
+    o = sub.add_parser("open", help="在客户端打开工程并停在 PCB 页（导入变更前的一步）")
+    o.add_argument("--project", default=None, help="工程名；省略则取最近修改的那个")
+    o.add_argument("--layout", action="store_true", help="板上已有器件时顺带跑自动布局与布线")
+    o.set_defaults(func=cmd_open)
 
     d = sub.add_parser("deliver", help="一条命令产出工程 + BOM + 制造单 + 封存 + 报告")
     d.add_argument("--topology", choices=["ldo", "buck", "boost", "board"], default="board")
@@ -457,6 +488,10 @@ def cmd_fab(args) -> int:
     return 0
 
 
+def cmd_open(args) -> int:
+    return _open_project(args.project, layout=args.layout)
+
+
 def cmd_pcb(args) -> int:
     """通过 Bridge 生成：写盘放器件（带封装）→ 导入 PCB →（可选）自动布局布线。"""
     from . import bridge
@@ -498,6 +533,8 @@ def cmd_pcb(args) -> int:
     for key in ("layout", "route", "job"):
         if key in log:
             print(f"{key}: {str(log[key])[:160]}")
+    if getattr(args, "open", False):
+        return _open_project(args.project, layout=False)
     return 0
 
 

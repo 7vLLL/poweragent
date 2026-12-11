@@ -52,6 +52,23 @@ let activeEdaWindowId = null;
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
+// 单个请求的异常不能带走整个服务：实测一次超时就会抛 ERR_HTTP_HEADERS_SENT，
+// 随后 node 直接退出，表现为「桥接用着用着就没了」。这里兜底并记录。
+process.on('uncaughtException', (err) => {
+  console.error('[uncaught]', err && err.message ? err.message : err);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandled]', err && err.message ? err.message : err);
+});
+
+// 重复写响应头会抛错并终止进程，统一走这个出口
+function sendJson(res, status, payload) {
+  if (res.headersSent || res.writableEnded) return;
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(payload));
+}
+
+
 // ─── Port Detection ─────────────────────────────────────────────────
 
 /**
@@ -206,18 +223,15 @@ const httpServer = createServer(async (req, res) => {
       const code = payload.code;
       const windowId = payload.windowId; // optional, uses active window if not specified
       if (!code || typeof code !== 'string') {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Missing "code" field (string)' }));
+        sendJson(res, 400, { error: 'Missing "code" field (string)' });
         return;
       }
 
       const result = await executeOnEda(code, windowId);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, result, windowId: windowId || activeEdaWindowId }));
+      sendJson(res, 200, { success: true, result, windowId: windowId || activeEdaWindowId });
     } catch (err) {
       const status = err.message?.includes('not connected') ? 503 : 500;
-      res.writeHead(status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, error: err.message }));
+      sendJson(res, status, { success: false, error: err.message });
     }
     return;
   }

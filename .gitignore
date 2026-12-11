@@ -18,3 +18,4 @@ tools/easyeda-api/node_modules/
 _rel_*/
 release/
 fab_out/
+_bridge.log
